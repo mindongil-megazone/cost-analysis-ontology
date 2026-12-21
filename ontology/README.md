@@ -17,8 +17,10 @@
 | `bq/graph.sql` | SQL | 그래프 노드·엣지 뷰 `g_*` + `CREATE OR REPLACE PROPERTY GRAPH cost_ontology.cost_graph`. 적재 때마다 자동 실행 |
 | `bq/load_billing.sql` | SQL | 임시 표 → `billing_cost`. 같은 고객·청구월은 지우고 다시 넣음 |
 | `load_billing.ps1` | PowerShell (bq CLI 3줄) | CSV 1개 적재 → `billing_cost` 교체 → `graph.sql` 재실행 |
-| `data_agent/cost_agent.json` | JSON | 데이터 에이전트 정의: 지시문, 용어, **검증된 쿼리 11개**(파라미터 SQL 8 + 그래프 GQL 3) |
-| `data_agent/apply.py` | Python (REST 1회) | `cost_agent.json`을 GCP에 생성/갱신. gcloud·Terraform에 데이터 에이전트 명령이 없어서 남긴 사설 코드 |
+| `kc/glossary.json` | JSON | **용어집 SSOT**: KC 용어집 `cost-ontology`(분류 4·용어 16·동의어·열 연결). 데이터 에이전트 용어도 여기서 읽음 |
+| `kc/sync_glossary.py` | Python (gcloud + REST) | `glossary.json` → KC 용어집·분류·용어 upsert + 용어↔BQ 열 `definition` 링크(gcloud에 링크 명령이 없어 REST). JSON에서 지운 항목은 KC에서 자동 삭제 안 함 |
+| `data_agent/cost_agent.json` | JSON | 데이터 에이전트 정의: 지시문, **검증된 쿼리 11개**(파라미터 SQL 8 + 그래프 GQL 3) |
+| `data_agent/apply.py` | Python (REST 1회) | `cost_agent.json` + `kc/glossary.json`(용어)을 GCP에 생성/갱신. gcloud·Terraform에 데이터 에이전트 명령이 없어서 남긴 사설 코드 |
 | `data_agent/sync_kc.py` | Python (REST) | 검증된 쿼리 → KC 엔트리 그룹 `cost-ontology-queries`(엔트리 타입·aspect `verified-query`: 질문·언어·쿼리·파라미터·출처). 에이전트가 KC 자연어 검색으로 승인된 계산을 찾게 함 |
 | `data_agent/ask.py` | Python | 자연어 질문 → 근거 종류(matched/generated/none)·파라미터·응답 시간 확인 |
 
@@ -44,6 +46,7 @@ bq --location=asia-northeast3 query --use_legacy_sql=false "INSERT cost_ontology
 ## 3. 데이터 에이전트 반영·확인
 
 ```powershell
+.\.venv\Scripts\python ontology\kc\sync_glossary.py --project <PROJECT_ID>
 .\.venv\Scripts\python ontology\data_agent\apply.py --project <PROJECT_ID>
 .\.venv\Scripts\python ontology\data_agent\sync_kc.py --project <PROJECT_ID>
 .\.venv\Scripts\python ontology\data_agent\ask.py --project <PROJECT_ID> "<고객> 11월 서비스별 비용 top 10"
@@ -51,3 +54,5 @@ bq --location=asia-northeast3 query --use_legacy_sql=false "INSERT cost_ontology
 
 - 새 계산이 필요하면 `cost_agent.json`의 `exampleQueries`에 질문 예시와 파라미터 SQL을 추가 → PR 검토 → `apply.py` + `sync_kc.py`. 그래프 경로 질문(어느 프로젝트·SKU에서 나왔나)은 `GRAPH ... MATCH` 형식으로 쓴다.
 - 검증된 쿼리 밖 질문에는 "검증된 계산 없음"으로 답한다(지시문 2번).
+- 용어를 바꾸면 `kc/glossary.json`만 고치고 `sync_glossary.py` + `apply.py`.
+- KC 자연어 검색은 기본이 조직 전체라 다른 프로젝트 용어집도 나온다. 에이전트·MCP `search_entries`는 반드시 `scope=projects/<PROJECT_ID>`로 호출한다.
