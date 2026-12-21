@@ -63,12 +63,14 @@ ADK + gemini-3.8-flash(global). 오케스트레이터가 질문 유형에 맞는
 
 | 도구 | 출처 | 용도 |
 |---|---|---|
-| `search_entries`·`lookup_context`·`lookup_entry_links`·`get_glossary` | 관리형 Dataplex MCP(`https://dataplex.googleapis.com/mcp`, 읽기 전용만) | 검증된 쿼리 엔트리·용어 찾기 |
+| `search_entries`·`lookup_context` | 관리형 Dataplex MCP(`https://dataplex.googleapis.com/mcp`, 읽기 전용만) | 검증된 쿼리 엔트리·용어 찾기 |
 | `ask_data_agent` | ADK `DataAgentToolset`(Conversational Analytics) | 검증된 쿼리 실행 → 결과 행 |
 
-사설 코드는 콜백 2개뿐이다.
+사설 코드는 콜백 3개와 청구월 조회 1개다.
 - `pin_scope`(도구 호출 전): KC 검색 범위를 이 프로젝트로, 데이터 에이전트를 `cost-ontology`로 고정한다.
-- `rows_only`(도구 호출 후): KC 결과는 이름·설명만 남기고 데모 엔트리 그룹(`account-brief-*`)은 뺀다. 데이터 에이전트 결과는 `{status, verified_query, params, headers, rows}`만 남긴다. 검증된 쿼리가 매칭되지 않으면 `NO_VERIFIED_QUERY`이고, client 모드에서 "(내부용)" 쿼리면 `NOT_ALLOWED`.
+- `rows_only`(도구 호출 후): KC 결과는 이름·설명만 남기고 데모 엔트리 그룹(`account-brief-*`)은 뺀다. 데이터 에이전트 결과는 `{status, verified_query, params, headers, rows}`만 남긴다. 검증된 쿼리가 매칭되지 않으면 `NO_VERIFIED_QUERY`이고, client 모드에서 "(내부용)" 쿼리면 `NOT_ALLOWED`. OK 결과는 이번 질문의 근거로 모아 둔다.
+- `cite`(모델 응답 후): 최종 답에 근거 줄(검증된 쿼리·파라미터)을 코드가 붙인다. 답의 숫자(1000 이상·소수·만/억 단위)가 결과 행·검증 쿼리 문장에 없으면 답 전체를 결과 표로 바꾼다. 근거가 없으면 "검증된 계산 없음".
+- `months`: 적재된 청구월 목록(고객 이름 없음)을 BQ에서 10분 캐시로 읽어 프롬프트에 넣는다("지난달"·"최신" 해석용).
 
 ```powershell
 cd agent; $env:GOOGLE_CLOUD_PROJECT='<PROJECT_ID>'
@@ -78,3 +80,6 @@ cd ..; .\.venv\Scripts\python eval\run_eval.py --config L5 # 골든셋 회귀 �
 ```
 
 배포는 소스 기반(`adk deploy agent_engine`)으로 한다. 피클 방식은 실행 환경 자격 증명이 함께 저장된다.
+- `agent/cost_ontology_agent/.env`(커밋 안 함): `ONTOLOGY_PROJECT`, `GOOGLE_CLOUD_LOCATION=asia-northeast3`, `GOOGLE_CLOUD_SERVICE_ACCOUNT`, `GOOGLE_GENAI_USE_VERTEXAI=1`, `AGENT_MODEL`, `MODEL_LOCATION=global`
+- 실행 서비스 계정 권한: `dataplex.catalogViewer`, `mcp.toolUser`, `geminidataanalytics.dataAgentUser`, `bigquery.jobUser`(프로젝트), `cost_ontology`·`cost_ontology_raw` 데이터셋 READER
+- `cd agent; adk deploy agent_engine --project <PROJECT_ID> --region asia-northeast3 --display_name cost-ontology-agent cost_ontology_agent`

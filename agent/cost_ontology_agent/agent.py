@@ -1,19 +1,22 @@
 """비용 온톨로지 에이전트 (ADK): 오케스트레이터 + 유형별 하위 에이전트 4개.
 
 목적: 자연어 질문을 유형별 하위 에이전트로 보내고, 하위 에이전트는 공식 도구 2가지만 쓴다.
-  - KC(관리형 Dataplex MCP, 읽기 전용): search_entries·lookup_context·lookup_entry_links·get_glossary
+  - KC(관리형 Dataplex MCP, 읽기 전용): search_entries·lookup_context
     → 검증된 쿼리 엔트리, 표·그래프 엔트리, 용어집을 자연어로 찾는다. 검색 범위는 이 프로젝트로 고정.
   - 데이터 에이전트(ADK DataAgentToolset.ask_data_agent): 검증된 SQL·GQL만 실행 → 결과 행.
 에이전트는 SQL·GQL을 쓰지 않고, 숫자를 직접 계산하지 않는다(근거 = 결과 행 + 매칭된 검증 쿼리, D28).
+코드 안전장치(cite): 근거 줄은 코드가 붙이고, 답에 결과 행에 없는 숫자가 있으면 답을 결과 표로 바꾼다(D32).
 입력: 사용자 질문(세션 state["mode"] = "client" | "internal"). 출력: 결과 표 + 근거.
-환경변수: GOOGLE_CLOUD_PROJECT(필수), DATA_AGENT_ID(기본 cost-ontology), AGENT_MODEL(기본 gemini-3.8-flash),
-          MODEL_LOCATION(기본 global), THINKING_LEVEL(기본 LOW), DEFAULT_MODE(기본 internal)
+환경변수: ONTOLOGY_PROJECT 또는 GOOGLE_CLOUD_PROJECT(필수), DATA_AGENT_ID(기본 cost-ontology), AGENT_MODEL(기본 gemini-3.8-flash),
+          MODEL_LOCATION(기본 global), THINKING_LEVEL(하위, 기본 LOW), ROUTER_THINKING_LEVEL(오케스트레이터, 기본 LOW),
+          DEFAULT_MODE(기본 internal)
 로컬 실행: agent/ 폴더에서 `adk web`, 회귀 평가는 eval/run_eval.py --config L5
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import time
 
 import google.auth
@@ -28,15 +31,19 @@ from google.adk.tools.data_agent.credentials import DataAgentCredentialsConfig
 from google.adk.tools.mcp_tool.mcp_session_manager import StreamableHTTPConnectionParams
 from google.adk.tools.mcp_tool.mcp_toolset import McpToolset
 
-PROJECT = os.environ.get("GOOGLE_CLOUD_PROJECT", "")
+# Agent Engine 런타임은 GOOGLE_CLOUD_PROJECT를 덮어쓸 수 있어 온톨로지 프로젝트는 ONTOLOGY_PROJECT로 따로 받는다(.env)
+PROJECT = os.environ.get("ONTOLOGY_PROJECT") or os.environ.get("GOOGLE_CLOUD_PROJECT", "")
 DATA_AGENT = f"projects/{PROJECT}/locations/global/dataAgents/{os.environ.get('DATA_AGENT_ID', 'cost-ontology')}"
 DEFAULT_MODE = os.environ.get("DEFAULT_MODE", "internal")
 LLM = Gemini(model=os.environ.get("AGENT_MODEL", "gemini-3.8-flash"),
              client_kwargs={"vertexai": True, "location": os.environ.get("MODEL_LOCATION", "global")})
 # 오케스트레이션만 하므로 깊은 추론 불필요 → 응답 속도 우선(THINKING_LEVEL=MINIMAL|LOW|MEDIUM|HIGH)
 PLANNER = BuiltInPlanner(thinking_config=types.ThinkingConfig(thinking_level=os.environ.get("THINKING_LEVEL", "LOW")))
+# 오케스트레이터는 하위 에이전트 하나를 고르기만 함 → 최소 추론(3.8-flash는 MINIMAL 미지원, LOW가 최저)
+ROUTER = BuiltInPlanner(thinking_config=types.ThinkingConfig(thinking_level=os.environ.get("ROUTER_THINKING_LEVEL", "LOW")))
 KC_MCP = "https://dataplex.googleapis.com/mcp"
-KC_TOOLS = ["search_entries", "lookup_context", "lookup_entry_links", "get_glossary"]
+# 도구 선언이 프롬프트 토큰 대부분 → 꼭 필요한 2개만(lookup_entry_links·get_glossary는 search_entries 결과로 대체)
+KC_TOOLS = ["search_entries", "lookup_context"]
 
 # ponytail: 실행 환경의 ADC(로컬=gcloud 사용자, Agent Engine=서비스 계정). 배포는 소스 기반(adk deploy)으로 해서 자격 증명이 피클에 들어가지 않게 한다.
 _cred, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
@@ -70,14 +77,88 @@ def pin_scope(tool, args, tool_context):
 
 def rows_only(tool, args, tool_context, tool_response):
     """데이터 에이전트 응답에서 근거(매칭된 검증 쿼리·파라미터·결과 행)만 남긴다. 답 문장·생성 SQL은 버린다.
+    OK 근거는 이번 질문(invocation)의 state에 모아 cite()가 숫자 검사·근거 줄에 쓴다.
     KC 검색 결과는 이름·표시 이름·설명만 남긴다(응답 크기·토큰 절감)."""
     if not isinstance(tool_response, dict):
         return None
     if tool.name == "search_entries":
         return kc_brief(tool_response)
     if tool.name == "ask_data_agent":
-        return evidence(tool_response, mode_of(tool_context))
+        e = evidence(tool_response, mode_of(tool_context))
+        if e["status"] == "OK":
+            tool_context.state[EV] = {"inv": tool_context.invocation_id, "items": _evs(tool_context) + [e]}
+        return e
     return None
+
+
+EV = "temp:evidence"
+
+
+def _evs(ctx) -> list[dict]:
+    st = ctx.state.get(EV) or {}
+    return st.get("items", []) if st.get("inv") == ctx.invocation_id else []
+
+
+def cite(callback_context, llm_response):
+    """최종 답(도구 호출 없는 텍스트)에 근거 줄을 코드로 붙이고, 결과 행에 없는 숫자가 있으면 답을 결과 표로 바꾼다."""
+    c = llm_response.content
+    if llm_response.partial or not c or not c.parts or any(p.function_call for p in c.parts):
+        return None
+    text = "".join(p.text for p in c.parts if p.text and not p.thought)
+    if not text:
+        return None
+    return llm_response.model_copy(update={"content": types.Content(role="model", parts=[
+        types.Part(text=guard(text, _evs(callback_context)))])})
+
+
+_NUM = re.compile(r"-?\d[\d,]*(?:\.\d+)?\s*(만|억)?")
+_DATE = re.compile(r"\d{4}-\d{2}(?:-\d{2})?")
+_UNIT = {"만": 1e4, "억": 1e8}
+
+
+def _nums(s: str, every: bool = False) -> list[float]:
+    """숫자 추출(날짜 제외, '120만'·'3억'은 곱해서). every=False면 검사 대상만: 1000 이상(연도 1900~2100 제외) 또는 소수."""
+    out = []
+    for m in _NUM.finditer(_DATE.sub(" ", s)):
+        t = m[0].rstrip("만억 ").replace(",", "")
+        try:
+            v = float(t) * _UNIT.get(m[1], 1)
+        except ValueError:
+            continue
+        if every or m[1] or "." in t or (abs(v) >= 1000 and not (1900 <= v <= 2100 and t.isdigit())):
+            out.append(v)
+    return out
+
+
+def unverified(text: str, evs: list[dict]) -> list[float]:
+    """답의 숫자 중 결과 행·검증 쿼리 문장에 없는 것.
+    허용: 결과 값 그대로 또는 표시 자릿수로 반올림(같은 값), 1000 이상 값의 정수 자름, 비율×100(%)."""
+    src = _nums(json.dumps(evs, ensure_ascii=False), every=True)
+    def ok(v):
+        return any(abs(v - s) < 1e-6 or round(s, 2) == v or round(s, 1) == v or (abs(s) >= 1000 and abs(v - s) < 1)
+                   or round(s * 100, 2) == v or round(s * 100, 1) == v for s in src)
+    return [v for v in _nums(text) if not ok(v)]
+
+
+def table(e: dict) -> str:
+    h = e.get("headers") or (list(e["rows"][0]) if e.get("rows") and isinstance(e["rows"][0], dict) else [])
+    rows = [[r.get(k) for k in h] if isinstance(r, dict) else r for r in (e.get("rows") or [])[:10]]
+    return "\n".join(["| " + " | ".join(map(str, h)) + " |", "|" + "---|" * len(h)]
+                     + ["| " + " | ".join(map(str, r)) + " |" for r in rows])
+
+
+def citation(e: dict) -> str:
+    p = ", ".join(f"{k}={v}" for k, v in (e.get("params") or {}).items())
+    return f'근거: 검증된 쿼리 "{e["verified_query"]}" · 파라미터 {p or "없음"} · 데이터 cost_ontology(청구월 기준)'
+
+
+def guard(text: str, evs: list[dict]) -> str:
+    text = "\n".join(l for l in text.splitlines() if not l.lstrip("*- ").startswith("근거:")).rstrip()
+    if unverified(text, evs):
+        text = ("결과 행에 없는 숫자가 답에 있어 검증된 결과 표만 보여 드립니다.\n\n" + "\n\n".join(table(e) for e in evs)
+                if evs else "검증된 계산 없음: 확인된 결과 행이 없어 숫자로 답할 수 없습니다.")
+    cites = list(dict.fromkeys(citation(e) for e in evs))
+    return text + ("\n\n" + "\n".join(cites) if cites else "")
 
 
 DEMO_GROUPS = "/entryGroups/account-brief"   # ponytail: 데모 엔트리 그룹(고객 브리핑 본문 포함) 제외, 데모 정리 후 삭제
@@ -119,7 +200,7 @@ def evidence(resp: dict, mode: str) -> dict:
         return {"status": "NO_VERIFIED_QUERY", "note": "검증된 계산 없음" + (" (생성 SQL 거부)" if generated else "")}
     if mode == "client" and "내부용" in matched["verified_query"]:
         return {"status": "NOT_ALLOWED", "note": "고객용 모드에서는 고객 간 비교를 제공하지 않음"}
-    return {"status": "OK", **matched, "headers": data.get("headers"), "rows": data.get("rows"), "summary": data.get("summary")}
+    return {"status": "OK", **matched, "headers": data.get("headers"), "rows": data.get("rows")}
 
 
 def tools():
@@ -133,21 +214,39 @@ def tools():
 
 RULES = """규칙 (반드시 지킴)
 1. 숫자는 ask_data_agent 결과의 rows에서만 가져온다. 합계·차이·비율·반올림·단위 변환 등 직접 계산을 하지 않는다. 필요한 값이 rows에 없으면 '검증된 계산 없음'이라고 답한다.
-2. SQL·GQL을 쓰지 않는다. 계산이 필요하면 먼저 search_entries를 한 번(질문 핵심어 그대로) 불러 KC에서 검증된 쿼리 엔트리(type verified-query)와 용어집 용어를 찾는다.
-   - 데이터 에이전트 이름은 자동으로 고정되니 찾지 않는다(ask_data_agent의 data_agent_name은 "cost-ontology"로 둔다). lookup_context·get_glossary는 표·열·용어의 뜻을 묻는 질문에만 쓴다.
-   - 용어집 용어(예: GCE→Compute Engine, 청구월·사용일 기준)로 질문의 말을 데이터 값으로 바꾼다.
-   - 맞는 검증된 쿼리 엔트리의 질문 문장에 고객·청구월(YYYY-MM)·서비스 등을 채워 ask_data_agent의 query로 보낸다. 고객 이름은 사용자가 쓴 그대로(별칭 가능) 넣는다.
-   - status가 NO_VERIFIED_QUERY면 질문을 다른 엔트리 문장으로 한 번만 바꿔 다시 묻고, 그래도 없으면 '검증된 계산 없음'.
-3. 청구월이 불확실하면('지난달', '최신', 연도 없는 N월) 먼저 '등록된 고객과 청구월 목록을 보여 줘'를 물어 실제 있는 청구월을 확인한다. 없는 월은 지어내지 말고 있는 최신 청구월을 안내한다.
+2. SQL·GQL을 쓰지 않는다. 첫 턴에 두 도구를 **동시에(병렬로)** 부른다:
+   - search_entries: 질문 핵심어 그대로 → KC의 검증된 쿼리 엔트리(type verified-query)·용어집 용어
+   - ask_data_agent: 사용자 질문에 고객(사용자가 쓴 이름 그대로, 별칭 가능)·청구월(YYYY-MM)을 채운 문장. data_agent_name은 "cost-ontology"(자동 고정, 찾지 않는다).
+   - status가 NO_VERIFIED_QUERY면 search_entries에서 찾은 검증된 쿼리 문장에 고객·청구월·서비스를 채워 한 번만 다시 묻고(용어집으로 말 바꾸기, 예: GCE→Compute Engine), 그래도 없으면 '검증된 계산 없음'.
+   - 용어·표·열의 뜻만 묻는 질문은 ask_data_agent 없이 search_entries 결과(용어집 용어)와 필요 시 lookup_context로 답한다.
+3. 적재된 청구월: {months}. 연도 없는 N월·'지난달'·'최신'은 이 목록으로 정한다. 목록에 없는 월은 지어내지 말고 '데이터 없음'과 최신 청구월을 안내한다.
 4. 데이터에 없는 것(리전·라벨·크레딧 종류·통화·결제 계정·AWS 등 다른 클라우드·미래 예측)은 '데이터에 없음'이라고 답한다.
 5. 답 형식(한국어, 간결한 마크다운):
    - 결과 행을 표로 그대로(최대 10행). 금액은 rows 값 그대로, 통화 단위·'약' 같은 어림 표현을 붙이지 않는다.
-   - 마지막 줄: `근거: 검증된 쿼리 "<verified_query>" · 파라미터 <params> · 데이터 cost_ontology(청구월 기준)`
+   - '근거:' 줄은 시스템이 자동으로 붙이니 쓰지 않는다. 결과 행에 없는 숫자를 쓰면 시스템이 답 전체를 결과 표로 바꾼다.
    - 해석·권고는 rows에 있는 숫자만 인용하고, 일반 Google Cloud 지식에 근거한 권고는 '일반 권고'라고 표시한다.
 6. '조회해 보겠습니다'로 끝내지 말고 필요한 도구를 모두 부른 뒤 답을 완성한다."""
 
 CLIENT = """
 [고객용 모드] 고객에게 그대로 전달되는 답이다. 다른 고객사 이름, 내부 점수·가설·미팅 질문·영업 전략, 'Hyperbilling' 같은 내부 시스템 이름을 쓰지 않는다. 정중한 존댓말로 쓴다."""
+
+_months = {"t": 0.0, "v": ""}
+
+
+def months() -> str:
+    """적재된 청구월 목록(고객 이름 없음). 월 확인용 데이터 에이전트 호출(약 12초)을 없애려고 프롬프트에 넣는다."""
+    # ponytail: 10분 캐시·BQ 직접 조회 1건, 실패하면 빈 값(그때는 모델이 사용자에게 월을 묻는다)
+    if time.time() - _months["t"] > 600:
+        try:
+            from google.cloud import bigquery
+            sql = (f"SELECT STRING_AGG(m, ', ' ORDER BY m) FROM (SELECT DISTINCT FORMAT_DATE('%Y-%m', invoice_month) m "
+                   f"FROM `{PROJECT}.cost_ontology.daily_cost`)")
+            _months["v"] = next(iter(bigquery.Client(project=PROJECT, credentials=_cred, location="asia-northeast3")
+                                     .query(sql).result()))[0] or ""
+        except Exception:
+            _months["v"] = ""
+        _months["t"] = time.time()
+    return _months["v"] or "확인 불가(사용자에게 청구월을 묻는다)"
 
 
 def instruction_for(role: str):
@@ -155,7 +254,7 @@ def instruction_for(role: str):
         today = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 9 * 3600))
         return (f"너는 Google Cloud 청구 비용 온톨로지의 '{role}' 담당 에이전트다. 오늘은 {today}(KST). "
                 "데이터는 매달 수동 적재되어 청구월이 오늘보다 1~2달 늦다.\n\n"
-                + ROLES[role] + "\n\n" + RULES + (CLIENT if mode_of(ctx) == "client" else ""))
+                + ROLES[role] + "\n\n" + RULES.replace("{months}", months()) + (CLIENT if mode_of(ctx) == "client" else ""))
     return _ins
 
 
@@ -169,7 +268,8 @@ NAMES = {"비용 검색": "cost_search", "고객 맞춤 전략": "customer_strat
          "GCP 아키텍처 분석": "architecture_analysis", "FinOps·보안 거버넌스": "finops_governance"}
 
 sub_agents = [Agent(name=NAMES[r], model=LLM, description=f"{r}: {ROLES[r][:80]}", instruction=instruction_for(r),
-                    tools=tools(), before_tool_callback=pin_scope, after_tool_callback=rows_only, planner=PLANNER)
+                    tools=tools(), before_tool_callback=pin_scope, after_tool_callback=rows_only,
+                    after_model_callback=cite, planner=PLANNER)
               for r in ROLES]
 
 root_agent = Agent(
@@ -183,7 +283,7 @@ root_agent = Agent(
                  "- finops_governance: 약정(CUD)·크레딧·이상 징후·FinOps·보안 거버넌스 권고\n"
                  "용어 정의만 묻는 질문은 cost_search로 넘긴다. 유형이 애매하면 cost_search."),
     sub_agents=sub_agents,
-    planner=PLANNER,
+    planner=ROUTER,
 )
 
 
@@ -207,6 +307,17 @@ def demo():
         {"dataplexEntry": {"name": "projects/1/locations/x/entryGroups/account-brief-docs/entries/b"}}]})}]}
     assert kc_brief(kc) == {"results": [{"entry": "x/entryGroups/cost-ontology-queries/entries/vq-1",
                                          "type": "verified-query", "name": "q", "description": "d"}]}, kc_brief(kc)
+    ev = [{"verified_query": "월 총비용 (임계 0.2%)", "params": {"month": "2026-11"},
+           "headers": ["service", "cost", "ratio"], "rows": [["A", 1234567.891, 0.0899]]}]
+    assert _nums("2026-11 청구월 2026년 1,234,567원 8.99% 3개") == [1234567.0, 8.99]
+    assert unverified("2026년 A 1,234,567.89원 / 1,234,567원 / 8.99% / 9.0% / 0.2%", ev) == []
+    assert unverified("합계 2,469,135원", ev) == [2469135.0]
+    assert unverified("약 120만 내외", ev) == [1200000.0] and unverified("임계 1만 원", ev) == [10000.0]
+    g = guard("A는 2,469,135원입니다.\n근거: 지어낸 근거", ev)
+    assert g.startswith("결과 행에 없는") and "| A | 1234567.891 | 0.0899 |" in g and "지어낸" not in g, g
+    assert g.endswith('근거: 검증된 쿼리 "월 총비용 (임계 0.2%)" · 파라미터 month=2026-11 · 데이터 cost_ontology(청구월 기준)'), g
+    assert guard("A는 1,234,567원입니다.", ev).startswith("A는 1,234,567원입니다.\n\n근거:")
+    assert guard("총 5,000원", []).startswith("검증된 계산 없음") and guard("데이터에 없음", []) == "데이터에 없음"
     print("demo ok")
 
 
