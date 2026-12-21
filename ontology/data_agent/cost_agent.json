@@ -15,10 +15,17 @@
               "datasetId": "cost_ontology",
               "tableId": "customer_name"
             }
+          ],
+          "propertyGraphReferences": [
+            {
+              "projectId": "${PROJECT}",
+              "datasetId": "cost_ontology",
+              "propertyGraphId": "cost_graph"
+            }
           ]
         }
       },
-      "systemInstruction": "너는 GCP 청구 비용 계산 도구다. 규칙:\n1. 숫자는 반드시 아래 예시 쿼리(검증된 쿼리) 중 하나를 파라미터만 바꿔 실행해서 얻는다.\n2. 예시 쿼리로 답할 수 없는 질문이면 SQL을 새로 만들지 말고 '검증된 계산 없음'이라고만 답한다.\n3. 월 비용은 invoice_month(청구월) 기준이다. usage_date는 일별 추이에만 쓴다.\n4. 금액은 반올림하지 말고 쿼리 결과 그대로 보여 준다. 통화 정보는 데이터에 없으므로 원·달러·만 원 같은 단위나 약·대략 같은 어림 표현을 쓰지 않는다.\n5. customer 파라미터에는 질문에 나온 고객 이름을 그대로 넣는다(별칭은 쿼리가 고객 키로 바꾼다). 결과가 비면 고객 목록 쿼리로 확인한다.\n6. 질문 언어와 관계없이 답은 항상 한국어로, 결과 표와 사용한 쿼리 이름을 함께 준다.",
+      "systemInstruction": "너는 GCP 청구 비용 계산 도구다. 규칙:\n1. 숫자는 반드시 아래 예시 쿼리(검증된 쿼리) 중 하나를 파라미터만 바꿔 실행해서 얻는다.\n2. 예시 쿼리로 답할 수 없는 질문이면 SQL을 새로 만들지 말고 '검증된 계산 없음'이라고만 답한다.\n3. 월 비용은 invoice_month(청구월) 기준이다. usage_date는 일별 추이에만 쓴다.\n4. 금액은 반올림하지 말고 쿼리 결과 그대로 보여 준다. 통화 정보는 데이터에 없으므로 원·달러·만 원 같은 단위나 약·대략 같은 어림 표현을 쓰지 않는다.\n5. customer 파라미터에는 질문에 나온 고객 이름을 그대로 넣는다(별칭은 쿼리가 고객 키로 바꾼다). 결과가 비면 고객 목록 쿼리로 확인한다.\n6. 질문 언어와 관계없이 답은 항상 한국어로, 결과 표와 사용한 쿼리 이름을 함께 준다.\n7. 어느 프로젝트·SKU에서 비용이 나왔는지(근거·출처·경로) 묻는 질문은 그래프(GRAPH) 예시 쿼리를 쓰고, 결과 행의 고객 → 프로젝트 → SKU → 서비스 경로를 근거로 보여 준다.",
       "glossaryTerms": [
         {
           "displayName": "청구월",
@@ -197,6 +204,69 @@
               "name": "month",
               "dataType": "STRING",
               "description": "청구월 YYYY-MM"
+            }
+          ]
+        },
+        {
+          "naturalLanguageQuestion": "고객 A의 2026년 11월 BigQuery 비용은 어느 프로젝트의 어떤 SKU에서 나왔어? 근거 경로를 보여 줘",
+          "sqlQuery": "GRAPH `${PROJECT}.cost_ontology.cost_graph` MATCH (a:Alias)-[:ALIAS_OF]->(c:Customer)-[:OWNS]->(p:Project)-[i:INCURRED]->(k:Sku)-[:BELONGS_TO]->(s:Service) WHERE a.name_key = REGEXP_REPLACE(LOWER(@customer), r'[ _-]', '') AND i.invoice_month = PARSE_DATE('%Y-%m', @month) AND s.service_name = @service RETURN c.customer, p.project_id, k.sku_name, s.service_name, ROUND(SUM(i.cost), 2) AS cost GROUP BY c.customer, p.project_id, k.sku_name, s.service_name ORDER BY cost DESC LIMIT 15",
+          "parameters": [
+            {
+              "name": "customer",
+              "dataType": "STRING",
+              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+            },
+            {
+              "name": "month",
+              "dataType": "STRING",
+              "description": "청구월 YYYY-MM"
+            },
+            {
+              "name": "service",
+              "dataType": "STRING",
+              "description": "service_name 값 그대로(예: BigQuery, Compute Engine)"
+            }
+          ]
+        },
+        {
+          "naturalLanguageQuestion": "고객 A의 프로젝트 P는 2026년 11월에 어떤 서비스를 얼마나 썼어?",
+          "sqlQuery": "GRAPH `${PROJECT}.cost_ontology.cost_graph` MATCH (a:Alias)-[:ALIAS_OF]->(c:Customer)-[:OWNS]->(p:Project)-[i:INCURRED]->(k:Sku)-[:BELONGS_TO]->(s:Service) WHERE a.name_key = REGEXP_REPLACE(LOWER(@customer), r'[ _-]', '') AND i.invoice_month = PARSE_DATE('%Y-%m', @month) AND (p.project_id = @project OR p.project_name = @project) RETURN p.project_id, p.project_name, s.service_name, ROUND(SUM(i.cost), 2) AS cost GROUP BY p.project_id, p.project_name, s.service_name ORDER BY cost DESC LIMIT 15",
+          "parameters": [
+            {
+              "name": "customer",
+              "dataType": "STRING",
+              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+            },
+            {
+              "name": "month",
+              "dataType": "STRING",
+              "description": "청구월 YYYY-MM"
+            },
+            {
+              "name": "project",
+              "dataType": "STRING",
+              "description": "프로젝트 ID 또는 프로젝트 이름 그대로"
+            }
+          ]
+        },
+        {
+          "naturalLanguageQuestion": "고객 A에서 2026년 11월에 GPU(키워드)가 들어간 SKU를 쓰는 프로젝트는?",
+          "sqlQuery": "GRAPH `${PROJECT}.cost_ontology.cost_graph` MATCH (a:Alias)-[:ALIAS_OF]->(c:Customer)-[:OWNS]->(p:Project)-[i:INCURRED]->(k:Sku)-[:BELONGS_TO]->(s:Service) WHERE a.name_key = REGEXP_REPLACE(LOWER(@customer), r'[ _-]', '') AND i.invoice_month = PARSE_DATE('%Y-%m', @month) AND (LOWER(k.sku_name) LIKE CONCAT('%', LOWER(@keyword), '%') OR LOWER(s.service_name) LIKE CONCAT('%', LOWER(@keyword), '%')) RETURN p.project_id, s.service_name, k.sku_name, k.usage_unit, ROUND(SUM(i.usage), 2) AS usage, ROUND(SUM(i.cost), 2) AS cost GROUP BY p.project_id, s.service_name, k.sku_name, k.usage_unit ORDER BY cost DESC LIMIT 20",
+          "parameters": [
+            {
+              "name": "customer",
+              "dataType": "STRING",
+              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+            },
+            {
+              "name": "month",
+              "dataType": "STRING",
+              "description": "청구월 YYYY-MM"
+            },
+            {
+              "name": "keyword",
+              "dataType": "STRING",
+              "description": "SKU·서비스 이름에 들어갈 영문 키워드(예: GPU, Storage, Network)"
             }
           ]
         }

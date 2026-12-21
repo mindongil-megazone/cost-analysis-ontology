@@ -1,6 +1,12 @@
 # 비용 온톨로지 (재구축, D27)
 
-에이전트는 SQL을 쓰지 않는다. 숫자는 **데이터 에이전트(BigQuery Conversational Analytics)의 검증된 쿼리**로만 계산하고, 용어·데이터 위치는 KC에서 찾는다.
+에이전트는 SQL·GQL을 쓰지 않는다. 숫자는 **데이터 에이전트(BigQuery Conversational Analytics)의 검증된 쿼리(SQL·GQL)**로만 계산하고, 용어·데이터 위치·승인된 쿼리는 KC에서 찾는다.
+
+```
+(Alias)-[ALIAS_OF]->(Customer)-[OWNS]->(Project)-[INCURRED {invoice_month, usage, cost}]->(Sku)-[BELONGS_TO]->(Service)
+```
+
+그래프 `cost_ontology.cost_graph`(BigQuery Graph)의 노드·엣지는 `daily_cost` 위의 뷰라서 적재하면 바로 반영된다. 그래프·노드·엣지·뷰는 KC가 자동 수집한다(엔트리 타입 `bigquery-graph`·`bigquery-graph-node`·`bigquery-graph-edge`).
 
 ## 파일
 
@@ -8,16 +14,19 @@
 |---|---|---|
 | `bq/tables.sql` | SQL | 데이터셋 `cost_ontology_raw`(원천)·`cost_ontology`(에이전트용), 원천 표 `billing_cost`, 뷰 `daily_cost`, 별칭 표 `customer_alias`, 뷰 `customer_name`. 표·열 설명은 KC가 자동 수집 |
 | `bq/stage_schema.json` | JSON | 청구 CSV 11열 스키마(적재용 임시 표) |
+| `bq/graph.sql` | SQL | 그래프 노드·엣지 뷰 `g_*` + `CREATE OR REPLACE PROPERTY GRAPH cost_ontology.cost_graph`. 적재 때마다 자동 실행 |
 | `bq/load_billing.sql` | SQL | 임시 표 → `billing_cost`. 같은 고객·청구월은 지우고 다시 넣음 |
-| `load_billing.ps1` | PowerShell (bq CLI 2줄) | CSV 1개 적재 |
-| `data_agent/cost_agent.json` | JSON | 데이터 에이전트 정의: 지시문, 용어, **검증된 쿼리 8개**(파라미터 SQL) |
+| `load_billing.ps1` | PowerShell (bq CLI 3줄) | CSV 1개 적재 → `billing_cost` 교체 → `graph.sql` 재실행 |
+| `data_agent/cost_agent.json` | JSON | 데이터 에이전트 정의: 지시문, 용어, **검증된 쿼리 11개**(파라미터 SQL 8 + 그래프 GQL 3) |
 | `data_agent/apply.py` | Python (REST 1회) | `cost_agent.json`을 GCP에 생성/갱신. gcloud·Terraform에 데이터 에이전트 명령이 없어서 남긴 사설 코드 |
+| `data_agent/sync_kc.py` | Python (REST) | 검증된 쿼리 → KC 엔트리 그룹 `cost-ontology-queries`(엔트리 타입·aspect `verified-query`: 질문·언어·쿼리·파라미터·출처). 에이전트가 KC 자연어 검색으로 승인된 계산을 찾게 함 |
 | `data_agent/ask.py` | Python | 자연어 질문 → 근거 종류(matched/generated/none)·파라미터·응답 시간 확인 |
 
 ## 1. 처음 만들 때 / 구조를 바꿀 때
 
 ```powershell
 cmd /c "bq --project_id=<PROJECT_ID> --location=asia-northeast3 query --use_legacy_sql=false < ontology\bq\tables.sql"
+cmd /c "bq --project_id=<PROJECT_ID> --location=asia-northeast3 query --use_legacy_sql=false < ontology\bq\graph.sql"
 ```
 
 ## 2. 월 청구 CSV 적재 (재실행 안전)
@@ -36,8 +45,9 @@ bq --location=asia-northeast3 query --use_legacy_sql=false "INSERT cost_ontology
 
 ```powershell
 .\.venv\Scripts\python ontology\data_agent\apply.py --project <PROJECT_ID>
+.\.venv\Scripts\python ontology\data_agent\sync_kc.py --project <PROJECT_ID>
 .\.venv\Scripts\python ontology\data_agent\ask.py --project <PROJECT_ID> "<고객> 11월 서비스별 비용 top 10"
 ```
 
-- 새 계산이 필요하면 `cost_agent.json`의 `exampleQueries`에 질문 예시와 파라미터 SQL을 추가 → PR 검토 → `apply.py`.
+- 새 계산이 필요하면 `cost_agent.json`의 `exampleQueries`에 질문 예시와 파라미터 SQL을 추가 → PR 검토 → `apply.py` + `sync_kc.py`. 그래프 경로 질문(어느 프로젝트·SKU에서 나왔나)은 `GRAPH ... MATCH` 형식으로 쓴다.
 - 검증된 쿼리 밖 질문에는 "검증된 계산 없음"으로 답한다(지시문 2번).
