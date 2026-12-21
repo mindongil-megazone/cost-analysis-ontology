@@ -1,0 +1,13 @@
+[
+  {"name": "PROJECT_ID", "type": "STRING"},
+  {"name": "PROJECT_NAME", "type": "STRING"},
+  {"name": "SERVICE_ID", "type": "STRING"},
+  {"name": "SERVICE_NAME", "type": "STRING"},
+  {"name": "SKU_ID", "type": "STRING"},
+  {"name": "SKU_NAME", "type": "STRING"},
+  {"name": "INVOICE_MONTH", "type": "STRING"},
+  {"name": "USAGE_UNIT", "type": "STRING"},
+  {"name": "USAGE_DATE", "type": "DATE"},
+  {"name": "USAGE", "type": "STRING"},
+  {"name": "FINAL_COST", "type": "STRING"}
+]
