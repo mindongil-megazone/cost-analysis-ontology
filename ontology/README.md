@@ -19,7 +19,7 @@
 | `load_billing.ps1` | PowerShell (bq CLI 3줄) | CSV 1개 적재 → `billing_cost` 교체 → `graph.sql` 재실행 |
 | `kc/glossary.json` | JSON | **용어집 SSOT**: KC 용어집 `cost-ontology`(분류 4·용어 16·동의어·열 연결). 데이터 에이전트 용어도 여기서 읽음 |
 | `kc/sync_glossary.py` | Python (gcloud + REST) | `glossary.json` → KC 용어집·분류·용어 upsert + 용어↔BQ 열 `definition` 링크(gcloud에 링크 명령이 없어 REST). JSON에서 지운 항목은 KC에서 자동 삭제 안 함 |
-| `data_agent/cost_agent.json` | JSON | 데이터 에이전트 정의: 지시문, **검증된 쿼리 11개**(파라미터 SQL 8 + 그래프 GQL 3) |
+| `data_agent/cost_agent.json` | JSON | 데이터 에이전트 정의: 지시문, **검증된 쿼리 19개**(파라미터 SQL 16 + 그래프 GQL 3) |
 | `data_agent/apply.py` | Python (REST 1회) | `cost_agent.json` + `kc/glossary.json`(용어)을 GCP에 생성/갱신. gcloud·Terraform에 데이터 에이전트 명령이 없어서 남긴 사설 코드 |
 | `data_agent/sync_kc.py` | Python (REST) | 검증된 쿼리 → KC 엔트리 그룹 `cost-ontology-queries`(엔트리 타입·aspect `verified-query`: 질문·언어·쿼리·파라미터·출처). 에이전트가 KC 자연어 검색으로 승인된 계산을 찾게 함 |
 | `data_agent/ask.py` | Python | 자연어 질문 → 근거 종류(matched/generated/none)·파라미터·응답 시간 확인 |
@@ -55,4 +55,26 @@ bq --location=asia-northeast3 query --use_legacy_sql=false "INSERT cost_ontology
 - 새 계산이 필요하면 `cost_agent.json`의 `exampleQueries`에 질문 예시와 파라미터 SQL을 추가 → PR 검토 → `apply.py` + `sync_kc.py`. 그래프 경로 질문(어느 프로젝트·SKU에서 나왔나)은 `GRAPH ... MATCH` 형식으로 쓴다.
 - 검증된 쿼리 밖 질문에는 "검증된 계산 없음"으로 답한다(지시문 2번).
 - 용어를 바꾸면 `kc/glossary.json`만 고치고 `sync_glossary.py` + `apply.py`.
-- KC 자연어 검색은 기본이 조직 전체라 다른 프로젝트 용어집도 나온다. 에이전트·MCP `search_entries`는 반드시 `scope=projects/<PROJECT_ID>`로 호출한다.
+- KC 자연어 검색은 기본이 조직 전체라 다른 프로젝트 용어집도 나온다. 에이전트·MCP `search_entries`는 반드시 `scopeType=PROJECT`, `scopeId=<PROJECT_ID>`로 호출한다(ADK 에이전트는 `before_tool_callback`으로 강제).
+
+## 4. 에이전트 (교체 가능 계층: `agent/cost_ontology_agent/agent.py`)
+
+ADK + gemini-3.8-flash(global). 오케스트레이터가 질문 유형에 맞는 하위 에이전트 하나로 넘긴다: `cost_search`(비용 검색), `customer_strategy`(고객 맞춤 전략), `architecture_analysis`(GCP 아키텍처 분석), `finops_governance`(FinOps·보안 거버넌스). 하위 에이전트는 공식 도구 2가지만 쓴다.
+
+| 도구 | 출처 | 용도 |
+|---|---|---|
+| `search_entries`·`lookup_context`·`lookup_entry_links`·`get_glossary` | 관리형 Dataplex MCP(`https://dataplex.googleapis.com/mcp`, 읽기 전용만) | 검증된 쿼리 엔트리·용어 찾기 |
+| `ask_data_agent` | ADK `DataAgentToolset`(Conversational Analytics) | 검증된 쿼리 실행 → 결과 행 |
+
+사설 코드는 콜백 2개뿐이다.
+- `pin_scope`(도구 호출 전): KC 검색 범위를 이 프로젝트로, 데이터 에이전트를 `cost-ontology`로 고정한다.
+- `rows_only`(도구 호출 후): KC 결과는 이름·설명만 남기고 데모 엔트리 그룹(`account-brief-*`)은 뺀다. 데이터 에이전트 결과는 `{status, verified_query, params, headers, rows}`만 남긴다. 검증된 쿼리가 매칭되지 않으면 `NO_VERIFIED_QUERY`이고, client 모드에서 "(내부용)" 쿼리면 `NOT_ALLOWED`.
+
+```powershell
+cd agent; $env:GOOGLE_CLOUD_PROJECT='<PROJECT_ID>'
+..\.venv\Scripts\python -m cost_ontology_agent.agent      # 콜백 자체 검사(demo ok)
+adk web                                                    # 로컬 대화 시험
+cd ..; .\.venv\Scripts\python eval\run_eval.py --config L5 # 골든셋 회귀 평가(cost_ontology 적재 고객 문항)
+```
+
+배포는 소스 기반(`adk deploy agent_engine`)으로 한다. 피클 방식은 실행 환경 자격 증명이 함께 저장된다.
