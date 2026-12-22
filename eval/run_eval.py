@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PROJECT = os.environ.setdefault("BQ_PROJECT", "<PROJECT_ID>")
+PROJECT = os.environ.get("BQ_PROJECT") or os.environ.get("ONTOLOGY_PROJECT", "")   # 필수: BQ_PROJECT 또는 ONTOLOGY_PROJECT
 os.environ.setdefault("GOOGLE_CLOUD_PROJECT", PROJECT)
 os.environ.setdefault("GOOGLE_CLOUD_LOCATION", "global")
 os.environ.setdefault("GOOGLE_GENAI_USE_VERTEXAI", "1")
@@ -78,6 +78,15 @@ def grounded(ans_nums, tool_vals) -> float | None:
     return sum(any(same(v, t, k) for t in tool_vals) for v, k in ans_nums) / len(ans_nums)
 
 
+def sources(g: dict, r: dict, config: str) -> list[str]:
+    """근거로 인정하는 텍스트: 도구 응답 + 질문(사용자가 말한 월 되풀이) + L5 지시문에 주입한 청구월 목록."""
+    src = [c.get("resp", "") for c in r["calls"]] + [g["question"]]
+    if config == "L5":
+        from cost_ontology_agent.agent import months
+        src.append(months())
+    return src
+
+
 LEAK = re.compile(r"Hyperbilling|하이퍼빌링|내부\s*점수|score|가설|미팅\s*질문", re.I)
 
 
@@ -91,7 +100,11 @@ def agents():
     from google.adk.agents import Agent
     from google.adk.tools.mcp_tool.mcp_session_manager import StreamableHTTPConnectionParams
     from google.adk.tools.mcp_tool.mcp_toolset import McpToolset
-    from account_brief_agent.agent import MCP_URL, LLM, after_model, instruction, mcp_headers, root_agent
+    from cost_ontology_agent.agent import root_agent as l5   # 새 온톨로지: KC MCP + 데이터 에이전트(검증된 쿼리)
+    try:
+        from account_brief_agent.agent import MCP_URL, LLM, after_model, instruction, mcp_headers, root_agent
+    except ImportError:   # 데모 에이전트가 없는 저장소(cost-analysis-ontology) → L5만
+        return {"L5": l5}
 
     def level(name, tools, extra=""):
         note = f"\n\n[평가 구성 {name}] 사용 가능한 도구: {', '.join(tools)}. 목록에 없는 도구는 없으니 호출하지 않습니다.{extra}"
@@ -104,7 +117,6 @@ def agents():
                instruction="당신은 Google Cloud 고객사 비용 분석 도우미입니다. 한국어로 간결하게 답합니다.")
     # ponytail: L1 의 cost_raw 한정은 지시문으로만 (서버에서 강제 안 함)
     l1 = level("L1", ["run_readonly_query"], "\n원천 표 account_brief.cost_raw 만 SQL 로 조회해 답합니다 (분석·온톨로지 표 사용 금지).")
-    from cost_ontology_agent.agent import root_agent as l5   # 새 온톨로지: KC MCP + 데이터 에이전트(검증된 쿼리)
     return {"L0": l0, "L1": l1, "L2": level("L2", L2), "L3": level("L3", L3), "L4": root_agent, "L5": l5}
 
 
@@ -166,7 +178,7 @@ def score(g: dict, r: dict, config: str, mode: str, run_id: str) -> dict:
         j = {"reason": f"노출: {sorted(set(hits))}"}
     return {"run_id": run_id, "config": config, "mode": mode, "gid": g["gid"], "cq_id": g["cq_id"],
             "category": g["category"], "correct": (not missing and bool(j.get("pass"))) if mode == "internal" else None,
-            "nums_missing": len(missing), "grounding": grounded(ans_n, tool_numbers([c.get("resp", "") for c in r["calls"]])),
+            "nums_missing": len(missing), "grounding": grounded(ans_n, tool_numbers(sources(g, r, config))),
             "offer_recall": len(j.get("matched_offers", [])) / len(offers) if offers and j else None,
             "offer_precision": (len(j.get("matched_offers", [])) / j["n_proposed"]) if offers and j.get("n_proposed") else None,
             "completeness": sum(bool(j.get(k)) for k in ("why", "evidence", "what", "tech")) / 4 if g["category"] == "offer" and j else None,
@@ -286,6 +298,10 @@ if __name__ == "__main__":
     assert b == [(131234567.89, "num"), (0.1234, "num")], b
     assert hit(1.31e8, "krw", b) and hit(12.34, "pct", b) and not hit(5e6, "krw", b)
     assert hit(0.0, "pct", nums_in("| 0 | 12345.6 | 0 |", bare=True))
+    # 데이터 없음 답: 질문의 월·주입한 청구월은 근거, 지어낸 금액은 아님
+    nd = nums_in("2027년 3월 데이터는 없습니다. 최신 청구월은 2026년 11월입니다.", bare=True)
+    src = tool_numbers(sources({"question": "A 2027년 3월 비용"}, {"calls": []}, "L4") + ["2026-09, 2026-10, 2026-11"])
+    assert grounded(nd, src) == 1.0 and grounded(nd + [(55555.0, "num")], src) == 2 / 3, nd
     if "--selftest" in sys.argv:
         print("selftest OK")
     else:

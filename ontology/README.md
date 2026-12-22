@@ -19,7 +19,7 @@
 | `load_billing.ps1` | PowerShell (bq CLI 3줄) | CSV 1개 적재 → `billing_cost` 교체 → `graph.sql` 재실행 |
 | `kc/glossary.json` | JSON | **용어집 SSOT**: KC 용어집 `cost-ontology`(분류 4·용어 16·동의어·열 연결). 데이터 에이전트 용어도 여기서 읽음 |
 | `kc/sync_glossary.py` | Python (gcloud + REST) | `glossary.json` → KC 용어집·분류·용어 upsert + 용어↔BQ 열 `definition` 링크(gcloud에 링크 명령이 없어 REST). JSON에서 지운 항목은 KC에서 자동 삭제 안 함 |
-| `data_agent/cost_agent.json` | JSON | 데이터 에이전트 정의: 지시문, **검증된 쿼리 19개**(파라미터 SQL 16 + 그래프 GQL 3) |
+| `data_agent/cost_agent.json` | JSON | 데이터 에이전트 정의: 지시문, **검증된 쿼리 20개**(파라미터 SQL 17 + 그래프 GQL 3) |
 | `data_agent/apply.py` | Python (REST 1회) | `cost_agent.json` + `kc/glossary.json`(용어)을 GCP에 생성/갱신. gcloud·Terraform에 데이터 에이전트 명령이 없어서 남긴 사설 코드 |
 | `data_agent/sync_kc.py` | Python (REST) | 검증된 쿼리 → KC 엔트리 그룹 `cost-ontology-queries`(엔트리 타입·aspect `verified-query`: 질문·언어·쿼리·파라미터·출처). 에이전트가 KC 자연어 검색으로 승인된 계산을 찾게 함 |
 | `data_agent/ask.py` | Python | 자연어 질문 → 근거 종류(matched/generated/none)·파라미터·응답 시간 확인 |
@@ -76,10 +76,13 @@ ADK + gemini-3.8-flash(global). 오케스트레이터가 질문 유형에 맞는
 cd agent; $env:GOOGLE_CLOUD_PROJECT='<PROJECT_ID>'
 ..\.venv\Scripts\python -m cost_ontology_agent.agent      # 콜백 자체 검사(demo ok)
 adk web                                                    # 로컬 대화 시험
-cd ..; .\.venv\Scripts\python eval\run_eval.py --config L5 # 골든셋 회귀 평가(cost_ontology 적재 고객 문항)
+cd ..; $env:BQ_PROJECT='<PROJECT_ID>'; .\.venv\Scripts\python eval\run_eval.py --config L5 # 골든셋 회귀 평가(골든·결과는 BQ account_brief_eval)
+.\.venv\Scripts\python eval\run_eval.py --selftest          # 숫자 추출·근거율 계산 자체 검사
 ```
 
 배포는 소스 기반(`adk deploy agent_engine`)으로 한다. 피클 방식은 실행 환경 자격 증명이 함께 저장된다.
+- 근거율(②)은 답의 숫자가 도구 결과 행·질문·지시문에 주입한 청구월 목록에 있는 비율이다.
 - `agent/cost_ontology_agent/.env`(커밋 안 함): `ONTOLOGY_PROJECT`, `GOOGLE_CLOUD_LOCATION=asia-northeast3`, `GOOGLE_CLOUD_SERVICE_ACCOUNT`, `GOOGLE_GENAI_USE_VERTEXAI=1`, `AGENT_MODEL`, `MODEL_LOCATION=global`
 - 실행 서비스 계정 권한: `dataplex.catalogViewer`, `mcp.toolUser`, `geminidataanalytics.dataAgentUser`, `bigquery.jobUser`(프로젝트), `cost_ontology`·`cost_ontology_raw` 데이터셋 READER
-- `cd agent; adk deploy agent_engine --project <PROJECT_ID> --region asia-northeast3 --display_name cost-ontology-agent cost_ontology_agent`
+- 최초 생성: `cd agent; adk deploy agent_engine --project <PROJECT_ID> --region asia-northeast3 --display_name cost-ontology-agent cost_ontology_agent`
+- 갱신(같은 엔진): 위 명령에 `--agent_engine_id <ENGINE_ID>` 추가

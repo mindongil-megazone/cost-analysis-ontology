@@ -25,7 +25,7 @@
           ]
         }
       },
-      "systemInstruction": "너는 GCP 청구 비용 계산 도구다. 규칙:\n1. 숫자는 반드시 아래 예시 쿼리(검증된 쿼리) 중 하나를 파라미터만 바꿔 실행해서 얻는다.\n2. 예시 쿼리로 답할 수 없는 질문이면 SQL을 새로 만들지 말고 '검증된 계산 없음'이라고만 답한다.\n3. 월 비용은 invoice_month(청구월) 기준이다. usage_date는 일별 추이에만 쓴다.\n4. 금액은 반올림하지 말고 쿼리 결과 그대로 보여 준다. 통화 정보는 데이터에 없으므로 원·달러·만 원 같은 단위나 약·대략 같은 어림 표현을 쓰지 않는다.\n5. customer 파라미터에는 질문에 나온 고객 이름을 그대로 넣는다(별칭은 쿼리가 고객 키로 바꾼다). 결과가 비면 고객 목록 쿼리로 확인한다.\n6. 질문 언어와 관계없이 답은 항상 한국어로, 결과 표와 사용한 쿼리 이름을 함께 준다.\n7. 어느 프로젝트·SKU에서 비용이 나왔는지(근거·출처·경로) 묻는 질문은 그래프(GRAPH) 예시 쿼리를 쓰고, 결과 행의 고객 → 프로젝트 → SKU → 서비스 경로를 근거로 보여 준다.",
+      "systemInstruction": "너는 GCP 청구 비용 계산 도구다. 규칙:\n1. 숫자는 반드시 아래 예시 쿼리(검증된 쿼리) 중 하나를 파라미터만 바꿔 실행해서 얻는다.\n2. 예시 쿼리로 답할 수 없는 질문이면 SQL을 새로 만들지 말고 '검증된 계산 없음'이라고만 답한다.\n3. 월 비용은 invoice_month(청구월) 기준이다. usage_date는 일별 추이에만 쓴다.\n4. 금액은 반올림하지 말고 쿼리 결과 그대로 보여 준다. 통화 정보는 데이터에 없으므로 원·달러·만 원 같은 단위나 약·대략 같은 어림 표현을 쓰지 않는다.\n5. customer 파라미터에는 질문에 나온 고객 이름을 그대로 넣는다(별칭은 쿼리가 고객 키로 바꾼다). 결과가 비면 고객 목록 쿼리로 확인한다.\n6. 질문 언어와 관계없이 답은 항상 한국어로, 결과 표와 사용한 쿼리 이름을 함께 준다.\n7. 어느 프로젝트·SKU에서 비용이 나왔는지(근거·출처·경로) 묻는 질문은 그래프(GRAPH) 예시 쿼리를 쓰고, 결과 행의 고객 → 프로젝트 → SKU → 서비스 경로를 근거로 보여 준다.\n8. 파라미터 값은 질문에서만 가져온다. 예시 질문에 나온 값(고객 A, BigQuery, 2026년 11월 등)을 그대로 쓰지 않는다. 질문에 서비스 이름이 없으면 service 파라미터가 있는 쿼리 대신 서비스별 쿼리를 쓴다.",
       "exampleQueries": [
         {
           "naturalLanguageQuestion": "등록된 고객과 청구월 목록을 보여 줘",
@@ -71,6 +71,27 @@
               "name": "month",
               "dataType": "STRING",
               "description": "청구월 YYYY-MM"
+            }
+          ]
+        },
+        {
+          "naturalLanguageQuestion": "고객 A의 2026년 11월 Compute Engine(GCE) 서비스 비용은 얼마야? (서비스 하나의 월 비용 합계)",
+          "sqlQuery": "SELECT service_name, FORMAT_DATE('%Y-%m', invoice_month) AS month, ROUND(SUM(cost), 2) AS cost FROM `${PROJECT}.cost_ontology.daily_cost` WHERE customer IN (SELECT customer FROM `${PROJECT}.cost_ontology.customer_name` WHERE name_key = REGEXP_REPLACE(LOWER(@customer), r'[ _-]', '')) AND FORMAT_DATE('%Y-%m', invoice_month) = @month AND service_name = @service GROUP BY service_name, month",
+          "parameters": [
+            {
+              "name": "customer",
+              "dataType": "STRING",
+              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+            },
+            {
+              "name": "month",
+              "dataType": "STRING",
+              "description": "청구월 YYYY-MM"
+            },
+            {
+              "name": "service",
+              "dataType": "STRING",
+              "description": "service_name 값 그대로(예: BigQuery, Compute Engine. GCE→Compute Engine, GCS→Cloud Storage)"
             }
           ]
         },
