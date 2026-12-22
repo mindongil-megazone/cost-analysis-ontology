@@ -646,6 +646,100 @@
               "description": "SKU·서비스 이름에 들어갈 영문 키워드(예: GPU, Storage, Network)"
             }
           ]
+        },
+        {
+          "naturalLanguageQuestion": "고객 A의 2026년 11월 활성 기술 신호는? (신호별 당월 비용·비중·신규·급증·연속 증가·급감. 활성: 비중 0.3% 이상 또는 판정)",
+          "sqlQuery": "SELECT name AS signal_name, category, ROUND(prev, 2) AS prev_cost, ROUND(cur, 2) AS cur_cost, ROUND(share * 100, 2) AS share_pct, is_new, is_surge, is_rising, is_drop FROM `${PROJECT}.cost_ontology.signal_hit`(@customer, @month) WHERE active ORDER BY cur DESC, name",
+          "parameters": [
+            {
+              "name": "customer",
+              "dataType": "STRING",
+              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+            },
+            {
+              "name": "month",
+              "dataType": "STRING",
+              "description": "기준 청구월 YYYY-MM"
+            }
+          ]
+        },
+        {
+          "naturalLanguageQuestion": "고객 A의 2026년 11월 우선순위 높은 지원 제안과 근거는? (최적화·확장 제안의 우선순위·점수·가설·미팅 질문 포함, 내부용)",
+          "sqlQuery": "SELECT kind, rec_rank, title, priority, ROUND(score, 1) AS score, ARRAY_TO_STRING(signal_names, ', ') AS signals, ROUND(related_cost, 2) AS related_cost, support, ARRAY_TO_STRING(techs, ', ') AS techs, hypothesis, ARRAY_TO_STRING(questions, ' / ') AS questions FROM `${PROJECT}.cost_ontology.offer_hit`(@customer, @month) WHERE (@kind = '' OR kind = @kind) AND (@priority = '' OR priority = @priority) ORDER BY kind DESC, rec_rank",
+          "parameters": [
+            {
+              "name": "customer",
+              "dataType": "STRING",
+              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+            },
+            {
+              "name": "month",
+              "dataType": "STRING",
+              "description": "기준 청구월 YYYY-MM"
+            },
+            {
+              "name": "kind",
+              "dataType": "STRING",
+              "description": "'optimize'(최적화 제안) | 'expand'(확장 제안). 구분 조건이 없으면 ''"
+            },
+            {
+              "name": "priority",
+              "dataType": "STRING",
+              "description": "'높음' | '중간' | '낮음'. 우선순위 조건이 없으면 ''"
+            }
+          ]
+        },
+        {
+          "naturalLanguageQuestion": "고객 A의 2026년 11월 지원 제안을 추천 순서대로 보여 줘 (최적화·확장 제안과 지원 내용·관련 기술·근거 신호, 고객용)",
+          "sqlQuery": "SELECT kind, rec_rank, title, support, ARRAY_TO_STRING(techs, ', ') AS techs, ARRAY_TO_STRING(signal_names, ', ') AS signals, ROUND(related_cost, 2) AS related_cost FROM `${PROJECT}.cost_ontology.offer_hit`(@customer, @month) WHERE (@kind = '' OR kind = @kind) QUALIFY ROW_NUMBER() OVER (PARTITION BY kind ORDER BY rec_rank) <= @top ORDER BY kind DESC, rec_rank",
+          "parameters": [
+            {
+              "name": "customer",
+              "dataType": "STRING",
+              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+            },
+            {
+              "name": "month",
+              "dataType": "STRING",
+              "description": "기준 청구월 YYYY-MM"
+            },
+            {
+              "name": "kind",
+              "dataType": "STRING",
+              "description": "'optimize'(최적화 제안) | 'expand'(확장 제안). 구분 조건이 없으면 ''"
+            },
+            {
+              "name": "top",
+              "dataType": "INT64",
+              "description": "보여 줄 행 수. 질문에 개수가 없으면 10"
+            }
+          ]
+        },
+        {
+          "naturalLanguageQuestion": "고객 A의 2026년 11월 급감 또는 3개월 연속 증가로 판정된 서비스·SKU는? (급감: 전월 대비 30% 이상 감소, 연속 증가: 3개월 연속 증가)",
+          "sqlQuery": "SELECT IF(is_drop, '급감', '연속 증가') AS flag, level, service_name, item, ROUND(prev2, 2) AS prev2_cost, ROUND(prev, 2) AS prev_cost, ROUND(cur, 2) AS cur_cost, ROUND(diff, 2) AS diff, ROUND(diff_ratio * 100, 2) AS diff_pct FROM `${PROJECT}.cost_ontology.customer_item_mom`(@customer, @month, @service) WHERE is_drop OR is_rising ORDER BY flag, ABS(diff) DESC, item LIMIT @top",
+          "parameters": [
+            {
+              "name": "customer",
+              "dataType": "STRING",
+              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+            },
+            {
+              "name": "month",
+              "dataType": "STRING",
+              "description": "기준 청구월 YYYY-MM"
+            },
+            {
+              "name": "service",
+              "dataType": "STRING",
+              "description": "질문에 나온 서비스 이름·약어 그대로(예: GCE, 빅쿼리, Cloud Storage). 서비스 조건이 없으면 ''"
+            },
+            {
+              "name": "top",
+              "dataType": "INT64",
+              "description": "보여 줄 행 수. 질문에 개수가 없으면 20"
+            }
+          ]
         }
       ],
       "options": {
@@ -681,6 +775,20 @@
               "projectId": "${PROJECT}",
               "datasetId": "cost_ontology",
               "routineId": "customer_item_mom"
+            }
+          },
+          {
+            "routineReference": {
+              "projectId": "${PROJECT}",
+              "datasetId": "cost_ontology",
+              "routineId": "signal_hit"
+            }
+          },
+          {
+            "routineReference": {
+              "projectId": "${PROJECT}",
+              "datasetId": "cost_ontology",
+              "routineId": "offer_hit"
             }
           }
         ]

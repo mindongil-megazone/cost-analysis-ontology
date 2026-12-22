@@ -181,6 +181,7 @@ def kc_brief(resp: dict) -> dict | None:
 
 
 def evidence(resp: dict, mode: str) -> dict:
+    INTERNAL_COLS = {"score", "priority", "hypothesis", "questions"}
     if resp.get("status") != "SUCCESS":
         return {"status": "ERROR", "detail": str(resp.get("error_details", ""))[:300]}
     matched, generated, data = None, False, None
@@ -199,8 +200,14 @@ def evidence(resp: dict, mode: str) -> dict:
     if not matched or data is None:
         return {"status": "NO_VERIFIED_QUERY", "note": "검증된 계산 없음" + (" (생성 SQL 거부)" if generated else "")}
     if mode == "client" and "내부용" in matched["verified_query"]:
-        return {"status": "NOT_ALLOWED", "note": "고객용 모드에서는 고객 간 비교를 제공하지 않음"}
-    return {"status": "OK", **matched, "headers": data.get("headers"), "rows": data.get("rows")}
+        return {"status": "NOT_ALLOWED", "note": "고객용 모드에서는 내부용 쿼리(고객 간 비교·제안 점수·우선순위)를 제공하지 않음. 고객용 쿼리로 다시 묻는다."}
+    h, rows = data.get("headers") or [], data.get("rows") or []
+    if mode == "client":   # 이중 방어: 내부 전용 열은 고객용 모드에서 지운다(행이 dict·list 둘 다 가능)
+        keep = [i for i, c in enumerate(h) if c not in INTERNAL_COLS]
+        h = [h[i] for i in keep]
+        rows = [{k: v for k, v in r.items() if k not in INTERNAL_COLS} if isinstance(r, dict) else [r[i] for i in keep]
+                for r in rows]
+    return {"status": "OK", **matched, "headers": h, "rows": rows}
 
 
 def tools():
@@ -232,7 +239,8 @@ RULES = """규칙 (반드시 지킴)
 6. '조회해 보겠습니다'로 끝내지 말고 필요한 도구를 모두 부른 뒤 답을 완성한다."""
 
 CLIENT = """
-[고객용 모드] 고객에게 그대로 전달되는 답이다. 다른 고객사 이름, 내부 점수·가설·미팅 질문·영업 전략, 'Hyperbilling' 같은 내부 시스템 이름을 쓰지 않는다. 정중한 존댓말로 쓴다."""
+[고객용 모드] 고객에게 그대로 전달되는 답이다. 다른 고객사 이름, 내부 점수·가설·미팅 질문·영업 전략, 'Hyperbilling' 같은 내부 시스템 이름을 쓰지 않는다. 정중한 존댓말로 쓴다.
+지원 제안은 '추천 순서대로(고객용)' 문장으로 묻는다. '우선순위 높은'은 추천 순서 앞쪽으로 바꿔 묻는다."""
 
 _loaded = {"t": 0.0, "v": ("", 0, "")}
 
@@ -276,7 +284,7 @@ def instruction_for(role: str):
 
 ROLES = {
     "비용 검색": "고객의 월 총비용·전월 대비 증감, 서비스·프로젝트·SKU별 비용과 순위, 일별 추이·최대 비용일, 신규·급증 항목, 크레딧(음수 비용)을 검증된 쿼리로 조회해 답한다.",
-    "고객 맞춤 전략": "고객의 비용 구조(서비스 비중 상위, 전월 대비 증가·신규·급증)를 검증된 쿼리로 먼저 조회하고, 그 숫자를 근거로 고객에게 맞는 Google Cloud 활용·지원 방향을 제안한다. 제안마다 '무엇을 / 왜(rows의 근거 숫자) / 어떤 제품으로' 순서로 짧게 쓴다.",
+    "고객 맞춤 전략": "지원 제안은 '지원 제안' 검증된 쿼리(카탈로그·규칙으로 계산된 제안과 추천 순서)를 먼저 조회하고, 필요하면 활성 기술 신호·서비스별 증감 쿼리를 더 본다. 제안을 새로 지어내지 말고 rows의 제안만 rec_rank 순서로 쓴다. 제안마다 '무엇을(title) / 왜(근거 신호·related_cost) / 어떻게(support) / 어떤 제품으로(techs)' 순서로 짧게 쓴다. 우선순위·점수·가설·미팅 질문은 내부용 쿼리에만 있다.",
     "GCP 아키텍처 분석": "그래프 검증된 쿼리(고객 → 프로젝트 → SKU → 서비스 경로)와 프로젝트별·SKU별 쿼리로 고객이 어떤 프로젝트에서 어떤 서비스·SKU를 쓰는지 파악하고, 비용 관점에서 아키텍처 구성을 설명한다. SKU 이름에서 읽을 수 있는 사실(예: GPU, 스토리지 종류)만 말한다.",
     "FinOps·보안 거버넌스": "VM 약정(CUD) 비중, 크레딧·조정(음수 비용), 급증·신규 항목, 최대 비용일을 검증된 쿼리로 조회해 비용 이상 징후와 FinOps·거버넌스(약정·예산 알림·라벨링·권한 관리 등) 권고를 준다. 데이터에 없는 보안 설정은 추정하지 않는다.",
 }
@@ -312,6 +320,10 @@ def demo():
     e = evidence(r, "internal")
     assert e["status"] == "OK" and e["rows"] == [[1]] and e["params"] == {"month": "2026-11"} and "약" not in str(e), e
     assert evidence(r, "client")["status"] == "NOT_ALLOWED"
+    r2 = {"status": "SUCCESS", "response": [{"data": {"matchedQuery": {"exampleQuery": {"naturalLanguageQuestion": "q (고객용)"}}}},
+                                            {"Data Retrieved": {"headers": ["title", "score"], "rows": [["t", 9]]}}]}
+    assert evidence(r2, "client")["headers"] == ["title"] and evidence(r2, "client")["rows"] == [["t"]]
+    assert evidence(r2, "internal")["rows"] == [["t", 9]]
     assert evidence({"status": "SUCCESS", "response": [{"data": {"generatedSql": "x"}}]}, "internal")["status"] == "NO_VERIFIED_QUERY"
     a = {}
     pin_scope(type("T", (), {"name": "search_entries"}), a, None)

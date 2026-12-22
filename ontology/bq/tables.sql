@@ -96,7 +96,7 @@ SELECT * FROM UNNEST([
 WHERE NOT EXISTS (SELECT 1 FROM cost_ontology.service_alias);
 
 CREATE TABLE IF NOT EXISTS cost_ontology.cost_rule (
-  rule   STRING  NOT NULL OPTIONS (description = '규칙: new(신규) | surge(급증)'),
+  rule   STRING  NOT NULL OPTIONS (description = '규칙: new(신규) | surge(급증) | drop(급감) | signal(활성 신호) | offer(제안 점수·우선순위) | expand(확장 제안) | gemini(Gemini 구성)'),
   param  STRING  NOT NULL OPTIONS (description = '임계값 이름'),
   value  FLOAT64 NOT NULL,
   source STRING           OPTIONS (description = '근거 문서')
@@ -159,30 +159,123 @@ SELECT item, service_name, project_name, usage_unit, cost, IF(p_dim = 'sku', usa
        ROW_NUMBER() OVER (ORDER BY cost DESC, item, service_name, project_name) AS cost_rank
 FROM g, t;
 
--- 청구월 기준 전월 대비. level = service | sku | project. p_service = '' 이면 전체.
--- 신규·급증 판정은 service·sku에만, 총비용(total)은 서비스 조건과 관계없이 그 달 고객 전체. 임계값은 cost_rule.
-CREATE OR REPLACE TABLE FUNCTION cost_ontology.customer_item_mom(p_customer STRING, p_month STRING, p_service STRING)
-OPTIONS (description = '청구월 기준 서비스·SKU·프로젝트별 전월 대비 증감과 신규(is_new)·급증(is_surge) 판정(임계값: cost_rule). 전월 데이터가 없으면 has_prev = FALSE.')
+ALTER TABLE cost_ontology.cost_rule ALTER COLUMN rule SET OPTIONS (description = '규칙: new(신규) | surge(급증) | drop(급감) | signal(활성 신호) | offer(제안 점수·우선순위) | expand(확장 제안) | gemini(Gemini 구성)');
+
+-- p9: 신호·제안 판정 규칙 임계값. (rule, param)이 없을 때만 넣는다. 원본은 비공개 OKF 규칙 문서(settings), 바꿀 때는 OKF → load_okf.py.
+INSERT cost_ontology.cost_rule (rule, param, value, source)
+SELECT * FROM UNNEST([
+  STRUCT('drop' AS rule, 'ratio_min' AS param, 0.3 AS value, 'okf rules/drop.md' AS source),
+  ('signal', 'share_min', 0.003, 'okf rules/active-signal.md'),
+  ('offer', 'bonus_surge', 8, 'okf rules/offer-score.md'), ('offer', 'bonus_new', 6, 'okf rules/offer-score.md'),
+  ('offer', 'bonus_rising', 4, 'okf rules/offer-score.md'), ('offer', 'grow_cap', 10, 'okf rules/offer-score.md'),
+  ('offer', 'kw_per', 5, 'okf rules/offer-score.md'), ('offer', 'kw_cap', 20, 'okf rules/offer-score.md'),
+  ('offer', 'always_min', 3, 'okf rules/offer-score.md'),
+  ('offer', 'high_min', 10, 'okf rules/offer-priority.md'), ('offer', 'high_max', 3, 'okf rules/offer-priority.md'),
+  ('offer', 'mid_min', 5, 'okf rules/offer-priority.md'), ('offer', 'diversify', 3, 'okf rules/offer-priority.md'),
+  ('expand', 'share_cap', 30, 'okf rules/expand-score.md'), ('expand', 'share_min', 0.01, 'okf rules/expand-score.md'),
+  ('expand', 'proj_abs', 100000, 'okf rules/expand-score.md'), ('expand', 'proj_share', 0.0005, 'okf rules/expand-score.md'),
+  ('expand', 'absent_bonus', 8, 'okf rules/expand-score.md'), ('expand', 'absent_used', 2, 'okf rules/expand-score.md'),
+  ('expand', 'hint_per', 2, 'okf rules/expand-score.md'), ('expand', 'hint_cap', 6, 'okf rules/expand-score.md'),
+  ('gemini', 'min_abs', 100000, 'okf rules/gemini-mix.md'), ('gemini', 'min_share', 0.002, 'okf rules/gemini-mix.md'),
+  ('gemini', 'pro_ratio', 0.3, 'okf rules/gemini-mix.md'), ('gemini', 'opt_bonus', 3, 'okf rules/gemini-mix.md'),
+  ('gemini', 'tune_bonus', 2, 'okf rules/gemini-mix.md')]) AS n
+WHERE NOT EXISTS (SELECT 1 FROM cost_ontology.cost_rule AS c WHERE c.rule = n.rule AND c.param = n.param);
+
+-- p9: 신호·제안 카탈로그. 공개 레포에는 빈 표만 둔다. 내용은 비공개 OKF catalog/*.yaml → load_okf.py가 통째로 다시 쓴다.
+CREATE TABLE IF NOT EXISTS cost_ontology.signal (
+  id              STRING NOT NULL OPTIONS (description = '신호 id'),
+  ord             INT64           OPTIONS (description = '카탈로그 순서'),
+  name            STRING          OPTIONS (description = '신호 이름(예: BigQuery 스토리지)'),
+  category        STRING          OPTIONS (description = '분야(예: 데이터 분석)'),
+  service         STRING          OPTIONS (description = '서비스 이름 정규식(대소문자 무시)'),
+  sku             STRING          OPTIONS (description = 'SKU 이름 정규식(대소문자 무시). service와 함께 있으면 AND'),
+  sku_exclude     STRING          OPTIONS (description = '이 정규식에 맞는 SKU는 제외'),
+  service_exclude STRING          OPTIONS (description = '이 정규식에 맞는 서비스는 제외')
+)
+OPTIONS (description = '기술 사용 신호 카탈로그: 청구 서비스·SKU 이름 정규식. 한 비용 행이 여러 신호에 잡힐 수 있다.');
+
+CREATE TABLE IF NOT EXISTS cost_ontology.offer (
+  id                 STRING NOT NULL OPTIONS (description = '제안 id'),
+  ord                INT64           OPTIONS (description = '카탈로그 순서. 점수가 같으면 앞 순서가 먼저'),
+  kind               STRING          OPTIONS (description = 'optimize(비용 최적화) | expand(확장·신규 기술)'),
+  title              STRING          OPTIONS (description = '제안 제목'),
+  category           STRING          OPTIONS (description = '분야'),
+  hypothesis         STRING          OPTIONS (description = '가설(내부 전용)'),
+  support            STRING          OPTIONS (description = '우리가 지원할 내용'),
+  techs              ARRAY<STRING>   OPTIONS (description = '관련 Google Cloud 기술'),
+  questions          ARRAY<STRING>   OPTIONS (description = '미팅 질문(내부 전용)'),
+  jd_keywords        ARRAY<STRING>   OPTIONS (description = '고객사 조사 키워드. customer_research에 있으면 가산'),
+  always             BOOL            OPTIONS (description = 'TRUE면 신호와 무관하게 포함'),
+  requires_min_share FLOAT64         OPTIONS (description = 'expand: 선행 신호 비중 하한(NULL이면 cost_rule expand.share_min)'),
+  requires_min_cost  FLOAT64         OPTIONS (description = 'expand: 선행 신호 비용 하한(NULL이면 0)'),
+  absent_bonus       FLOAT64         OPTIONS (description = 'expand: 후속 서비스 ₩0 가산(NULL이면 cost_rule expand.absent_bonus)'),
+  next_why           STRING          OPTIONS (description = 'expand: 후속 서비스가 ₩0일 때 제안 이유'),
+  hint_regex         STRING          OPTIONS (description = 'expand: 프로젝트 이름 단서 정규식'),
+  gate_regex         STRING          OPTIONS (description = 'expand: 선행 비용 없이도 제안하는 프로젝트 이름 정규식'),
+  hook               STRING          OPTIONS (description = '추가 계산: gemini_mix')
+)
+OPTIONS (description = '지원 제안 카탈로그. offer_signal로 신호와 연결된다.');
+
+CREATE TABLE IF NOT EXISTS cost_ontology.offer_signal (
+  offer_id  STRING NOT NULL,
+  signal_id STRING NOT NULL,
+  role      STRING NOT NULL OPTIONS (description = 'signal(optimize 연결) | requires(expand 선행) | absent(expand 후속, ₩0이면 가산) | gate(expand 프로젝트 이름 단서용)')
+)
+OPTIONS (description = '제안 ↔ 신호 연결.');
+
+CREATE TABLE IF NOT EXISTS cost_ontology.customer_research (
+  customer   STRING NOT NULL OPTIONS (description = 'daily_cost.customer 값'),
+  keyword    STRING NOT NULL OPTIONS (description = '고객사 조사 키워드(채용공고·뉴스)'),
+  source_url STRING          OPTIONS (description = '출처 URL. 없으면 가산하지 않음'),
+  synced_at  TIMESTAMP
+)
+OPTIONS (description = '고객사 조사 키워드 사본. 원본은 KC 고객 프로필 엔트리. 비어 있으면 조사 가산 0.');
+
+-- 신호 ↔ (서비스, SKU) 쌍. 신호 판정은 서비스·SKU 이름에만 달려 있어 쌍 단위로 한 번만 정규식을 돌린다.
+CREATE OR REPLACE TABLE FUNCTION cost_ontology.signal_match(p_customer STRING, p_month STRING)
+OPTIONS (description = '기준월 포함 3개월 고객 비용의 (service_name, sku_name) 쌍 중 신호 정규식에 맞는 쌍. 신호가 없으면 0건.')
+AS
+WITH p AS (
+  SELECT DISTINCT service_name, sku_name FROM cost_ontology.customer_cost(p_customer)
+  WHERE invoice_month BETWEEN DATE_SUB(PARSE_DATE('%Y-%m', p_month), INTERVAL 2 MONTH) AND PARSE_DATE('%Y-%m', p_month))
+SELECT s.id AS signal_id, p.service_name, p.sku_name
+FROM p CROSS JOIN cost_ontology.signal AS s
+WHERE (IFNULL(s.service, '') != '' OR IFNULL(s.sku, '') != '')
+  AND (IFNULL(s.service, '') = '' OR IFNULL(REGEXP_CONTAINS(p.service_name, CONCAT('(?i)', s.service)), FALSE))
+  AND (IFNULL(s.sku, '') = '' OR IFNULL(REGEXP_CONTAINS(p.sku_name, CONCAT('(?i)', s.sku)), FALSE))
+  AND NOT (IFNULL(s.sku_exclude, '') != '' AND IFNULL(REGEXP_CONTAINS(p.sku_name, CONCAT('(?i)', s.sku_exclude)), FALSE))
+  AND NOT (IFNULL(s.service_exclude, '') != '' AND IFNULL(REGEXP_CONTAINS(p.service_name, CONCAT('(?i)', s.service_exclude)), FALSE));
+
+-- 청구월 기준 최근 3개월 증감과 판정. level = service | sku | project | signal(item = 신호 id). customer_item_mom·signal_hit가 같은 판정을 쓰도록 한 곳에 둔다.
+-- 판정은 project에는 하지 않는다. 총비용(total)은 서비스 조건과 관계없이 그 달 고객 전체. 임계값은 cost_rule.
+CREATE OR REPLACE TABLE FUNCTION cost_ontology.item_change(p_customer STRING, p_month STRING, p_service STRING)
+OPTIONS (description = '청구월 기준 서비스·SKU·프로젝트·신호별 최근 3개월(prev2, prev, cur) 비용과 신규·급증·연속 증가·급감 판정(임계값: cost_rule).')
 AS
 WITH b AS (
-  SELECT * FROM cost_ontology.customer_cost(p_customer)
-  WHERE invoice_month IN (PARSE_DATE('%Y-%m', p_month), DATE_SUB(PARSE_DATE('%Y-%m', p_month), INTERVAL 1 MONTH))),
+  SELECT invoice_month, cost FROM cost_ontology.customer_cost(p_customer)
+  WHERE invoice_month BETWEEN DATE_SUB(PARSE_DATE('%Y-%m', p_month), INTERVAL 2 MONTH) AND PARSE_DATE('%Y-%m', p_month)),
 f AS (
-  SELECT * FROM cost_ontology.cost_scope(p_customer, FORMAT_DATE('%Y-%m', DATE_SUB(PARSE_DATE('%Y-%m', p_month), INTERVAL 1 MONTH)), p_month, p_service, '', '')),
+  SELECT * FROM cost_ontology.cost_scope(p_customer, FORMAT_DATE('%Y-%m', DATE_SUB(PARSE_DATE('%Y-%m', p_month), INTERVAL 2 MONTH)), p_month, p_service, '', '')),
 i AS (
   SELECT 'service' AS level, service_name, service_name AS item, invoice_month, cost FROM f
   UNION ALL
   SELECT 'sku' AS level, service_name, sku_name AS item, invoice_month, cost FROM f
   UNION ALL
-  SELECT 'project' AS level, CAST(NULL AS STRING), project_id AS item, invoice_month, cost FROM f),
+  SELECT 'project' AS level, CAST(NULL AS STRING), project_id AS item, invoice_month, cost FROM f
+  UNION ALL
+  SELECT 'signal' AS level, CAST(NULL AS STRING), m.signal_id AS item, f.invoice_month, f.cost
+  FROM f JOIN cost_ontology.signal_match(p_customer, p_month) AS m
+    ON f.service_name IS NOT DISTINCT FROM m.service_name AND f.sku_name IS NOT DISTINCT FROM m.sku_name),
 a AS (
   SELECT level, service_name, item,
-         SUM(IF(invoice_month = PARSE_DATE('%Y-%m', p_month), cost, 0)) AS cur,
-         SUM(IF(invoice_month < PARSE_DATE('%Y-%m', p_month), cost, 0)) AS prev
+         SUM(IF(invoice_month = DATE_SUB(PARSE_DATE('%Y-%m', p_month), INTERVAL 2 MONTH), cost, 0)) AS prev2,
+         SUM(IF(invoice_month = DATE_SUB(PARSE_DATE('%Y-%m', p_month), INTERVAL 1 MONTH), cost, 0)) AS prev,
+         SUM(IF(invoice_month = PARSE_DATE('%Y-%m', p_month), cost, 0)) AS cur
   FROM i GROUP BY level, service_name, item),
 t AS (
   SELECT SUM(IF(invoice_month = PARSE_DATE('%Y-%m', p_month), cost, 0)) AS total,
-         COUNTIF(invoice_month < PARSE_DATE('%Y-%m', p_month)) > 0 AS has_prev
+         COUNTIF(invoice_month = DATE_SUB(PARSE_DATE('%Y-%m', p_month), INTERVAL 1 MONTH)) > 0 AS has_prev,
+         COUNTIF(invoice_month = DATE_SUB(PARSE_DATE('%Y-%m', p_month), INTERVAL 2 MONTH)) > 0 AS has_prev2
   FROM b),
 r AS (
   SELECT MAX(IF(rule = 'new' AND param = 'prev_max', value, NULL)) AS new_prev_max,
@@ -191,10 +284,202 @@ r AS (
          MAX(IF(rule = 'surge' AND param = 'prev_min', value, NULL)) AS surge_prev_min,
          MAX(IF(rule = 'surge' AND param = 'ratio_min', value, NULL)) AS surge_ratio_min,
          MAX(IF(rule = 'surge' AND param = 'diff_min', value, NULL)) AS surge_diff_min,
-         MAX(IF(rule = 'surge' AND param = 'share_min', value, NULL)) AS surge_share_min
-  FROM cost_ontology.cost_rule)
-SELECT level, service_name, item, prev, cur, cur - prev AS diff, SAFE_DIVIDE(cur - prev, prev) AS diff_ratio, total, has_prev,
-       level != 'project' AND has_prev AND prev < r.new_prev_max AND cur >= GREATEST(r.new_cur_min, total * r.new_share_min) AS is_new,
-       level != 'project' AND has_prev AND prev >= r.surge_prev_min AND SAFE_DIVIDE(cur - prev, prev) >= r.surge_ratio_min
-                          AND cur - prev >= GREATEST(r.surge_diff_min, total * r.surge_share_min) AS is_surge
-FROM a, t, r;
+         MAX(IF(rule = 'surge' AND param = 'share_min', value, NULL)) AS surge_share_min,
+         MAX(IF(rule = 'drop' AND param = 'ratio_min', value, NULL)) AS drop_ratio_min
+  FROM cost_ontology.cost_rule),
+x AS (
+  SELECT a.*, t.total, t.has_prev, t.has_prev2, r.drop_ratio_min,
+         GREATEST(r.surge_diff_min, t.total * r.surge_share_min) AS surge_floor,
+         a.level != 'project' AND t.has_prev AND a.prev < r.new_prev_max AND a.cur >= GREATEST(r.new_cur_min, t.total * r.new_share_min) AS is_new,
+         a.level != 'project' AND t.has_prev AND a.prev >= r.surge_prev_min AND SAFE_DIVIDE(a.cur - a.prev, a.prev) >= r.surge_ratio_min
+           AND a.cur - a.prev >= GREATEST(r.surge_diff_min, t.total * r.surge_share_min) AS is_surge
+  FROM a, t, r)
+SELECT level, service_name, item, prev2, prev, cur, cur - prev AS diff, SAFE_DIVIDE(cur - prev, prev) AS diff_ratio, total, has_prev, has_prev2,
+       is_new, is_surge,
+       level != 'project' AND has_prev2 AND prev2 < prev AND prev < cur AND cur - prev2 >= surge_floor AND NOT is_surge AND NOT is_new AS is_rising,
+       level != 'project' AND has_prev AND prev > 0 AND SAFE_DIVIDE(cur - prev, prev) <= -drop_ratio_min AND cur - prev <= -surge_floor AS is_drop
+FROM x;
+
+-- 청구월 기준 전월 대비. level = service | sku | project. p_service = '' 이면 전체. 계산은 item_change.
+CREATE OR REPLACE TABLE FUNCTION cost_ontology.customer_item_mom(p_customer STRING, p_month STRING, p_service STRING)
+OPTIONS (description = '청구월 기준 서비스·SKU·프로젝트별 전월 대비 증감과 신규(is_new)·급증(is_surge)·연속 증가(is_rising, 3개월)·급감(is_drop) 판정(임계값: cost_rule). 전월 데이터가 없으면 has_prev = FALSE.')
+AS
+SELECT level, service_name, item, prev, cur, diff, diff_ratio, total, has_prev, is_new, is_surge, prev2, has_prev2, is_rising, is_drop
+FROM cost_ontology.item_change(p_customer, p_month, p_service)
+WHERE level != 'signal';
+
+-- 기준월 기술 신호. 3개월 합계가 0 이하인 신호는 뺀다. active = 비중 ≥ cost_rule signal.share_min 또는 급증·신규·연속 증가.
+CREATE OR REPLACE TABLE FUNCTION cost_ontology.signal_hit(p_customer STRING, p_month STRING)
+OPTIONS (description = '고객의 기준월 기술 신호별 비용(최근 3개월)·비중·판정(신규·급증·연속 증가·급감)·활성 여부. 신호 정의는 signal 표.')
+AS
+SELECT s.id AS signal_id, s.name, s.category, x.prev2, x.prev, x.cur, x.diff, x.diff_ratio,
+       IFNULL(SAFE_DIVIDE(x.cur, x.total), 0) AS share, x.is_new, x.is_surge, x.is_rising, x.is_drop,
+       IFNULL(SAFE_DIVIDE(x.cur, x.total), 0) >= r.share_min OR x.is_surge OR x.is_new OR x.is_rising AS active,
+       x.total
+FROM cost_ontology.item_change(p_customer, p_month, '') AS x
+JOIN cost_ontology.signal AS s ON s.id = x.item
+CROSS JOIN (SELECT MAX(IF(rule = 'signal' AND param = 'share_min', value, NULL)) AS share_min FROM cost_ontology.cost_rule) AS r
+WHERE x.level = 'signal' AND x.prev2 + x.prev + x.cur > 0;
+
+-- 기준월 지원 제안과 추천 순서. 점수·우선순위·가설·질문은 내부 전용 열(고객용 쿼리는 SELECT하지 않음).
+-- optimize: 활성 연결 신호 합집합 비용 비중 + 증가 + 판정 가산 + 조사 가산 (+ Gemini Pro 비중), always는 최소점.
+-- expand: 선행(requires) 비중 + 증가 + 판정 가산 + 후속(absent) ₩0 가산 + 프로젝트 이름 단서 + Gemini 튜닝 + 조사 가산.
+-- 순서: 구분별 점수(소수 1자리) 큰 순, 같으면 카탈로그 순. expand 앞 3개는 분야당 1개. 높음 = 구분별 앞에서 high_max개까지 점수 ≥ high_min.
+CREATE OR REPLACE TABLE FUNCTION cost_ontology.offer_hit(p_customer STRING, p_month STRING)
+OPTIONS (description = '고객의 기준월 지원 제안: 구분(kind)·추천 순서(rec_rank)·제목·support·techs·근거 신호·관련 비용. score·priority·hypothesis·questions는 내부 전용.')
+AS
+WITH r AS (
+  SELECT MAX(IF(rule = 'offer' AND param = 'bonus_surge', value, NULL)) AS b_surge,
+         MAX(IF(rule = 'offer' AND param = 'bonus_new', value, NULL)) AS b_new,
+         MAX(IF(rule = 'offer' AND param = 'bonus_rising', value, NULL)) AS b_rising,
+         MAX(IF(rule = 'offer' AND param = 'grow_cap', value, NULL)) AS grow_cap,
+         MAX(IF(rule = 'offer' AND param = 'kw_per', value, NULL)) AS kw_per,
+         MAX(IF(rule = 'offer' AND param = 'kw_cap', value, NULL)) AS kw_cap,
+         MAX(IF(rule = 'offer' AND param = 'always_min', value, NULL)) AS always_min,
+         MAX(IF(rule = 'offer' AND param = 'high_min', value, NULL)) AS high_min,
+         MAX(IF(rule = 'offer' AND param = 'high_max', value, NULL)) AS high_max,
+         MAX(IF(rule = 'offer' AND param = 'mid_min', value, NULL)) AS mid_min,
+         MAX(IF(rule = 'offer' AND param = 'diversify', value, NULL)) AS diversify,
+         MAX(IF(rule = 'expand' AND param = 'share_cap', value, NULL)) AS x_share_cap,
+         MAX(IF(rule = 'expand' AND param = 'share_min', value, NULL)) AS x_share_min,
+         MAX(IF(rule = 'expand' AND param = 'proj_abs', value, NULL)) AS x_proj_abs,
+         MAX(IF(rule = 'expand' AND param = 'proj_share', value, NULL)) AS x_proj_share,
+         MAX(IF(rule = 'expand' AND param = 'absent_bonus', value, NULL)) AS x_absent_bonus,
+         MAX(IF(rule = 'expand' AND param = 'absent_used', value, NULL)) AS x_absent_used,
+         MAX(IF(rule = 'expand' AND param = 'hint_per', value, NULL)) AS x_hint_per,
+         MAX(IF(rule = 'expand' AND param = 'hint_cap', value, NULL)) AS x_hint_cap,
+         MAX(IF(rule = 'gemini' AND param = 'min_abs', value, NULL)) AS g_min_abs,
+         MAX(IF(rule = 'gemini' AND param = 'min_share', value, NULL)) AS g_min_share,
+         MAX(IF(rule = 'gemini' AND param = 'pro_ratio', value, NULL)) AS g_pro_ratio,
+         MAX(IF(rule = 'gemini' AND param = 'opt_bonus', value, NULL)) AS g_opt_bonus,
+         MAX(IF(rule = 'gemini' AND param = 'tune_bonus', value, NULL)) AS g_tune_bonus
+  FROM cost_ontology.cost_rule),
+c AS (
+  SELECT invoice_month, service_name, sku_name, cost,
+         COALESCE(NULLIF(project_name, ''), NULLIF(project_id, ''), '(프로젝트 없음)') AS project_name
+  FROM cost_ontology.customer_cost(p_customer)
+  WHERE invoice_month BETWEEN DATE_SUB(PARSE_DATE('%Y-%m', p_month), INTERVAL 1 MONTH) AND PARSE_DATE('%Y-%m', p_month)),
+t AS (SELECT SUM(IF(invoice_month = PARSE_DATE('%Y-%m', p_month), cost, 0)) AS total FROM c),
+sh AS (SELECT * FROM cost_ontology.signal_hit(p_customer, p_month)),
+pm AS (SELECT * FROM cost_ontology.signal_match(p_customer, p_month)),
+-- 제안별 신호 집합: optimize = 활성 연결 신호, expand requires = 있는 선행 신호, gate = 있든 없든
+mem AS (
+  SELECT os.offer_id, os.role, os.signal_id
+  FROM cost_ontology.offer_signal AS os JOIN cost_ontology.offer AS o ON o.id = os.offer_id JOIN sh ON sh.signal_id = os.signal_id
+  WHERE (o.kind = 'optimize' AND os.role = 'signal' AND sh.active) OR (o.kind = 'expand' AND os.role = 'requires')
+  UNION ALL
+  SELECT offer_id, role, signal_id FROM cost_ontology.offer_signal WHERE role = 'gate'),
+-- 신호 합집합(같은 비용 행은 한 번만) = 쌍 단위 DISTINCT
+up AS (SELECT DISTINCT mem.offer_id, mem.role, pm.service_name, pm.sku_name FROM mem JOIN pm ON pm.signal_id = mem.signal_id),
+uc AS (
+  SELECT up.offer_id, up.role,
+         SUM(IF(c.invoice_month = PARSE_DATE('%Y-%m', p_month), c.cost, 0)) AS cur,
+         SUM(IF(c.invoice_month < PARSE_DATE('%Y-%m', p_month), c.cost, 0)) AS prev
+  FROM up JOIN c ON c.service_name IS NOT DISTINCT FROM up.service_name AND c.sku_name IS NOT DISTINCT FROM up.sku_name
+  GROUP BY 1, 2),
+-- 프로젝트 이름 단서: requires 합집합 → hint_regex, gate 합집합 → gate_regex. 기준월 프로젝트 비용 ≥ 하한, 비용 큰 순 3개까지
+pj AS (
+  SELECT up.offer_id, up.role, c.project_name, SUM(c.cost) AS cost
+  FROM up JOIN c ON c.service_name IS NOT DISTINCT FROM up.service_name AND c.sku_name IS NOT DISTINCT FROM up.sku_name
+  WHERE up.role IN ('requires', 'gate') AND c.invoice_month = PARSE_DATE('%Y-%m', p_month)
+  GROUP BY 1, 2, 3),
+ph AS (
+  SELECT offer_id, role, COUNT(*) AS n, SUM(cost) AS cost FROM (
+    SELECT pj.*, ROW_NUMBER() OVER (PARTITION BY pj.offer_id, pj.role ORDER BY pj.cost DESC, pj.project_name) AS rn
+    FROM pj JOIN cost_ontology.offer AS o ON o.id = pj.offer_id, t, r
+    WHERE pj.cost >= GREATEST(r.x_proj_abs, t.total * r.x_proj_share)
+      AND IFNULL(REGEXP_CONTAINS(pj.project_name, CONCAT('(?i)', IF(pj.role = 'gate', o.gate_regex, o.hint_regex))), FALSE))
+  WHERE rn <= 3 GROUP BY 1, 2),
+fl AS (
+  SELECT mem.offer_id, mem.role,
+         MAX(CASE WHEN sh.is_surge THEN r.b_surge WHEN sh.is_new THEN r.b_new WHEN sh.is_rising THEN r.b_rising ELSE 0 END) AS bonus,
+         LOGICAL_OR(sh.is_surge OR sh.is_new) AS flagged,
+         LOGICAL_OR(sh.cur > 0) AS present,
+         ARRAY_AGG(sh.name ORDER BY sh.cur DESC) AS names
+  FROM mem JOIN sh ON sh.signal_id = mem.signal_id, r
+  WHERE mem.role IN ('signal', 'requires') GROUP BY 1, 2),
+ab AS (
+  SELECT os.offer_id, SUM(IFNULL(sh.cur, 0)) AS ab_cost
+  FROM cost_ontology.offer_signal AS os LEFT JOIN sh ON sh.signal_id = os.signal_id
+  WHERE os.role = 'absent' GROUP BY 1),
+rt AS (
+  SELECT LOWER(STRING_AGG(keyword, ' ')) AS rtext FROM cost_ontology.customer_research
+  WHERE IFNULL(source_url, '') != ''
+    AND customer IN (SELECT customer FROM cost_ontology.customer_name WHERE name_key = REGEXP_REPLACE(LOWER(p_customer), r'[ _-]', ''))),
+kw AS (
+  SELECT o.id AS offer_id, (SELECT COUNTIF(IFNULL(rt.rtext, '') != '' AND STRPOS(rt.rtext, LOWER(k)) > 0) FROM UNNEST(o.jd_keywords) AS k) AS kw_n
+  FROM cost_ontology.offer AS o CROSS JOIN rt),
+-- Gemini 구성(hook gemini_mix): genai_gemini 신호 기준월 비용 중 Pro SKU 비중, Vertex AI·Gemini API 튜닝 SKU 비용
+-- ponytail: 신호 id·SKU 정규식은 SQL 상수. Gemini 모델 이름 체계가 바뀌면 여기와 OKF rules/gemini-mix.md를 같이 고친다.
+gm AS (
+  SELECT SUM(IF(g.signal_id IS NOT NULL, c.cost, 0)) AS g,
+         SUM(IF(g.signal_id IS NOT NULL AND REGEXP_CONTAINS(c.sku_name, r'(?i)Gemini[\w .\-]*\bPro\b'), c.cost, 0)) AS pro,
+         SUM(IF(REGEXP_CONTAINS(c.service_name, r'(?i)Vertex AI|Gemini API') AND REGEXP_CONTAINS(c.sku_name, r'(?i)Tuning|Tuned'), c.cost, 0)) AS tune
+  FROM c LEFT JOIN (SELECT * FROM pm WHERE signal_id = 'genai_gemini') AS g
+    ON c.service_name IS NOT DISTINCT FROM g.service_name AND c.sku_name IS NOT DISTINCT FROM g.sku_name
+  WHERE c.invoice_month = PARSE_DATE('%Y-%m', p_month)),
+gx AS (
+  SELECT IFNULL(gm.g, 0) > 0 AND gm.g >= GREATEST(r.g_min_abs, t.total * r.g_min_share) AS on_,
+         IFNULL(SAFE_DIVIDE(gm.pro, gm.g) >= r.g_pro_ratio, FALSE) AS pro_hi, IFNULL(gm.tune, 0) > 0 AS tuned
+  FROM gm, r, t),
+opt AS (
+  SELECT o.id, o.ord, o.kind, o.title, o.category, o.support, o.techs, o.hypothesis, o.questions,
+         IFNULL(f.names, []) AS signal_names, IFNULL(u.cur, 0) AS related_cost,
+         IF(f.offer_id IS NULL, 0,
+            IFNULL(SAFE_DIVIDE(IFNULL(u.cur, 0), t.total) * 100, 0)
+            + LEAST(r.grow_cap, IFNULL(SAFE_DIVIDE(GREATEST(0, IFNULL(u.cur, 0) - IFNULL(u.prev, 0)), t.total) * 100, 0)) + f.bonus)
+         + LEAST(r.kw_cap, r.kw_per * kw.kw_n)
+         + IF(o.hook = 'gemini_mix' AND f.offer_id IS NOT NULL AND gx.on_ AND gx.pro_hi, r.g_opt_bonus, 0) AS raw,
+         IFNULL(o.always, FALSE) AS always
+  FROM cost_ontology.offer AS o
+  LEFT JOIN uc AS u ON u.offer_id = o.id AND u.role = 'signal'
+  LEFT JOIN fl AS f ON f.offer_id = o.id AND f.role = 'signal'
+  JOIN kw ON kw.offer_id = o.id
+  CROSS JOIN t CROSS JOIN r CROSS JOIN gx
+  WHERE o.kind = 'optimize' AND (f.offer_id IS NOT NULL OR IFNULL(o.always, FALSE))),
+ex AS (
+  SELECT o.*, IFNULL(u.cur, 0) AS rc, IFNULL(u.cur, 0) - IFNULL(u.prev, 0) AS grow, SAFE_DIVIDE(IFNULL(u.cur, 0), t.total) AS share,
+         IFNULL(g.n, 0) AS gate_n, IFNULL(g.cost, 0) AS gate_cost, IFNULL(h.n, 0) AS hint_n,
+         IFNULL(f.flagged, FALSE) AS flagged, IFNULL(f.present, FALSE) AS present, IFNULL(f.bonus, 0) AS bonus, f.names,
+         ab.offer_id IS NOT NULL AS has_absent, ab.ab_cost, kw.kw_n, t.total
+  FROM cost_ontology.offer AS o
+  LEFT JOIN uc AS u ON u.offer_id = o.id AND u.role = 'requires'
+  LEFT JOIN fl AS f ON f.offer_id = o.id AND f.role = 'requires'
+  LEFT JOIN ph AS g ON g.offer_id = o.id AND g.role = 'gate'
+  LEFT JOIN ph AS h ON h.offer_id = o.id AND h.role = 'requires'
+  LEFT JOIN ab ON ab.offer_id = o.id
+  JOIN kw ON kw.offer_id = o.id
+  CROSS JOIN t
+  WHERE o.kind = 'expand' AND IFNULL(t.total, 0) != 0 AND (f.offer_id IS NOT NULL OR IFNULL(g.n, 0) > 0)),
+xp AS (
+  SELECT ex.id, ex.ord, ex.kind, ex.title, ex.category, ex.support, ex.techs, ex.hypothesis, ex.questions,
+         IFNULL(ex.names, []) AS signal_names,
+         IF(ex.gate_n > 0 AND (NOT ex.present OR ex.rc < IFNULL(ex.requires_min_cost, 0)), ex.gate_cost, ex.rc) AS related_cost,
+         LEAST(r.x_share_cap, ex.share * 100) + LEAST(r.grow_cap, GREATEST(0, ex.grow) / ex.total * 100) + ex.bonus
+         + IF(NOT ex.has_absent, 0,
+              IF(ex.ab_cost < GREATEST(r.x_proj_abs, ex.total * r.x_proj_share), IFNULL(ex.absent_bonus, r.x_absent_bonus), r.x_absent_used))
+         + IF(ex.hint_n > 0, LEAST(r.x_hint_cap, r.x_hint_per * ex.hint_n), IF(ex.gate_n > 0, LEAST(r.x_hint_cap, r.x_hint_per * ex.gate_n), 0))
+         + IF(ex.hook = 'gemini_mix' AND gx.on_ AND gx.tuned, r.g_tune_bonus, 0)
+         + LEAST(r.kw_cap, r.kw_per * ex.kw_n) AS raw,
+         FALSE AS always
+  FROM ex CROSS JOIN r CROSS JOIN gx
+  WHERE NOT (ex.rc < IFNULL(ex.requires_min_cost, 0) AND ex.gate_n = 0)
+    AND NOT (ex.share < IFNULL(ex.requires_min_share, r.x_share_min) AND NOT ex.flagged AND ex.gate_n = 0)),
+al AS (
+  SELECT a.* EXCEPT (raw, always), ROUND(IF(a.always, GREATEST(a.raw, r.always_min), a.raw), 1) AS score
+  FROM (SELECT * FROM opt UNION ALL SELECT * FROM xp) AS a CROSS JOIN r),
+dv AS (
+  SELECT al.*, ROW_NUMBER() OVER (PARTITION BY kind, category ORDER BY score DESC, ord) AS cat_rn FROM al),
+hd AS (
+  SELECT dv.*, IF(kind = 'expand' AND cat_rn = 1,
+                  COUNTIF(cat_rn = 1) OVER (PARTITION BY kind ORDER BY score DESC, ord ROWS UNBOUNDED PRECEDING), NULL) AS head_rn
+  FROM dv),
+rk AS (
+  SELECT hd.*, ROW_NUMBER() OVER (PARTITION BY kind ORDER BY IFNULL(head_rn <= r.diversify, FALSE) DESC, score DESC, ord) AS rec_rank
+  FROM hd CROSS JOIN r)
+SELECT rk.kind, rk.rec_rank, rk.id AS offer_id, rk.title, rk.category, rk.support, rk.techs, rk.signal_names, rk.related_cost,
+       CASE WHEN rk.score >= r.high_min
+                 AND IFNULL(COUNTIF(rk.score >= r.high_min) OVER (PARTITION BY rk.kind ORDER BY rk.rec_rank ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) < r.high_max
+            THEN '높음' WHEN rk.score >= r.mid_min THEN '중간' ELSE '낮음' END AS priority,
+       rk.score, rk.hypothesis, rk.questions
+FROM rk CROSS JOIN r;
