@@ -82,8 +82,8 @@ def sources(g: dict, r: dict, config: str) -> list[str]:
     """근거로 인정하는 텍스트: 도구 응답 + 질문(사용자가 말한 월 되풀이) + L5 지시문에 주입한 청구월 목록."""
     src = [c.get("resp", "") for c in r["calls"]] + [g["question"]]
     if config == "L5":
-        from cost_ontology_agent.agent import months
-        src.append(months())
+        from cost_ontology_agent.agent import loaded
+        src.append(loaded()[0])
     return src
 
 
