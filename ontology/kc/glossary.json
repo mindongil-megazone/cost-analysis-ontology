@@ -5,73 +5,309 @@
     "description": "Business terms for GCP billing cost analysis over BigQuery dataset cost_ontology (tables, views, property graph cost_graph)."
   },
   "categories": [
-    {"id": "billing", "displayName": "청구 (Billing)", "description": "청구 CSV에서 온 기본 개념: 고객, 청구월, 사용일, 비용, 사용량."},
-    {"id": "resource", "displayName": "리소스 계층 (Resource Hierarchy)", "description": "비용이 발생한 위치: 프로젝트 → SKU → 서비스."},
-    {"id": "metric", "displayName": "계산 지표 (Metrics)", "description": "검증된 쿼리가 계산하는 지표. 열이 아니라 계산식이며 숫자는 데이터 에이전트로만 얻는다."},
-    {"id": "finops", "displayName": "FinOps 일반 개념", "description": "GCP 비용 최적화 일반 지식. 현재 청구 CSV에는 해당 열이 없어 계산하지 않는다."}
+    {
+      "id": "billing",
+      "displayName": "청구 (Billing)",
+      "description": "청구 CSV에서 온 기본 개념: 고객, 청구월, 사용일, 비용, 사용량."
+    },
+    {
+      "id": "resource",
+      "displayName": "리소스 계층 (Resource Hierarchy)",
+      "description": "비용이 발생한 위치: 프로젝트 → SKU → 서비스."
+    },
+    {
+      "id": "metric",
+      "displayName": "계산 지표 (Metrics)",
+      "description": "검증된 쿼리가 계산하는 지표. 열이 아니라 계산식이며 숫자는 데이터 에이전트로만 얻는다."
+    },
+    {
+      "id": "finops",
+      "displayName": "FinOps 일반 개념",
+      "description": "GCP 비용 최적화 일반 지식. 현재 청구 CSV에는 해당 열이 없어 계산하지 않는다."
+    }
   ],
   "terms": [
-    {"id": "customer", "category": "billing", "displayName": "고객 (Customer)",
-     "description": "청구 데이터의 고객 키. 청구 CSV 파일 이름의 고객 부분. 질문의 고객 이름·별칭은 customer_name.name_key로 고객 키에 연결된다.",
-     "synonyms": ["고객사", "회사", "customer", "account"],
-     "links": ["cost_ontology_raw.billing_cost.customer", "cost_ontology.daily_cost.customer", "cost_ontology.customer_name.customer",
-               "cost_ontology.customer_alias.customer", "cost_ontology.g_customer.customer"]},
-    {"id": "customer-alias", "category": "billing", "displayName": "고객 별칭 (Customer Alias)",
-     "description": "고객 키의 다른 이름(예: 한글 회사명). 비교 키 name_key = 소문자, 공백·_·- 제거. 그래프에서는 Alias 노드 → ALIAS_OF → Customer.",
-     "synonyms": ["별칭", "한글 이름", "alias"],
-     "links": ["cost_ontology.customer_alias.alias", "cost_ontology.customer_name.name", "cost_ontology.customer_name.name_key",
-               "cost_ontology.g_alias.name", "cost_ontology.g_alias.name_key"]},
-    {"id": "invoice-month", "category": "billing", "displayName": "청구월 (Invoice Month)",
-     "description": "청구서 기준 월(해당 월 1일 DATE). CSV INVOICE_MONTH(YYYYMM). 월 비용·전월 대비는 항상 청구월 기준으로 합산한다.",
-     "synonyms": ["청구 월", "월", "invoice month"],
-     "links": ["cost_ontology_raw.billing_cost.invoice_month", "cost_ontology.daily_cost.invoice_month", "cost_ontology.g_incurred.invoice_month"]},
-    {"id": "usage-date", "category": "billing", "displayName": "사용일 (Usage Date)",
-     "description": "실제 사용 날짜. 청구월보다 앞 날짜가 섞여 있어 월 합계에는 쓰지 않고 일별 추이에만 쓴다.",
-     "synonyms": ["일자", "날짜", "usage date"],
-     "links": ["cost_ontology_raw.billing_cost.usage_date", "cost_ontology.daily_cost.usage_date"]},
-    {"id": "cost", "category": "billing", "displayName": "비용 (Cost)",
-     "description": "크레딧·조정을 포함한 최종 비용(CSV FINAL_COST). 통화 정보는 데이터에 없다. 음수 행은 크레딧·조정.",
-     "synonyms": ["금액", "청구액", "final cost", "cost"],
-     "links": ["cost_ontology_raw.billing_cost.cost", "cost_ontology.daily_cost.cost", "cost_ontology.g_incurred.cost"]},
-    {"id": "credit", "category": "billing", "displayName": "크레딧·조정 (Credit / Adjustment)",
-     "description": "비용이 음수인 행. 할인·크레딧·정정이 반영된 것. 크레딧 종류는 청구 CSV에 없다.",
-     "synonyms": ["크레딧", "할인", "조정", "음수 비용", "credit"],
-     "links": ["cost_ontology_raw.billing_cost.cost"]},
-    {"id": "usage", "category": "billing", "displayName": "사용량 (Usage)",
-     "description": "사용량 합계. 단위는 사용량 단위 열을 따른다. 단위가 다른 SKU끼리는 더하지 않는다.",
-     "synonyms": ["사용", "usage"],
-     "links": ["cost_ontology_raw.billing_cost.usage", "cost_ontology.daily_cost.usage", "cost_ontology.g_incurred.usage"]},
-    {"id": "usage-unit", "category": "billing", "displayName": "사용량 단위 (Usage Unit)",
-     "description": "사용량 단위: bytes, byte-seconds, requests, seconds.",
-     "synonyms": ["단위", "unit"],
-     "links": ["cost_ontology_raw.billing_cost.usage_unit", "cost_ontology.daily_cost.usage_unit", "cost_ontology.g_sku.usage_unit"]},
-    {"id": "project", "category": "resource", "displayName": "프로젝트 (Project)",
-     "description": "GCP 프로젝트. 비용이 발생한 리소스 묶음. 그래프에서는 Customer → OWNS → Project.",
-     "synonyms": ["GCP 프로젝트", "project id", "project"],
-     "links": ["cost_ontology.daily_cost.project_id", "cost_ontology.daily_cost.project_name",
-               "cost_ontology.g_project.project_id", "cost_ontology.g_project.project_name"]},
-    {"id": "service", "category": "resource", "displayName": "서비스 (Service)",
-     "description": "GCP 서비스(예: Compute Engine, BigQuery, Vertex AI). SKU의 상위 분류. 그래프에서는 Sku → BELONGS_TO → Service.",
-     "synonyms": ["제품", "product", "service"],
-     "links": ["cost_ontology.daily_cost.service_name", "cost_ontology.g_service.service_name", "cost_ontology.g_sku.service_name"]},
-    {"id": "sku", "category": "resource", "displayName": "SKU",
-     "description": "서비스 안의 세부 과금 항목. sku_id는 서비스·SKU 이름과 1:1. 그래프에서는 Project → INCURRED(청구월별 비용) → Sku.",
-     "synonyms": ["과금 항목", "sku"],
-     "links": ["cost_ontology.daily_cost.sku_id", "cost_ontology.daily_cost.sku_name", "cost_ontology.g_sku.sku_id", "cost_ontology.g_sku.sku_name"]},
-    {"id": "mom", "category": "metric", "displayName": "전월 대비 증감 (MoM)",
-     "description": "해당 청구월 비용 - 직전 청구월 비용. 증감률 = 증감 / 직전 청구월 비용. 직전 비용이 0이면 증감률 없음.",
-     "synonyms": ["MoM", "증감률", "변화", "지난달 대비"], "links": []},
-    {"id": "share", "category": "metric", "displayName": "비중 (Share)",
-     "description": "같은 청구월 총비용 대비 항목 비용의 비율(%).",
-     "synonyms": ["점유율", "비율", "share"], "links": []},
-    {"id": "cost-path", "category": "metric", "displayName": "비용 근거 경로 (Cost Path)",
-     "description": "비용이 어디서 나왔는지 보여 주는 그래프 경로: 고객 → 프로젝트 → SKU → 서비스. 그래프 검증된 쿼리(GQL)가 경로 열을 반환한다.",
-     "synonyms": ["근거", "출처", "어디서 나왔나", "drill-down"], "links": []},
-    {"id": "cud", "category": "finops", "displayName": "약정 사용 할인 (CUD)",
-     "description": "Committed Use Discount. 1년·3년 사용을 약정하고 할인받는 GCP 요금제. 약정 SKU 이름으로 일부 추정할 수 있다.",
-     "synonyms": ["약정", "committed use", "CUD"], "links": []},
-    {"id": "sud", "category": "finops", "displayName": "지속 사용 할인 (SUD)",
-     "description": "Sustained Use Discount. Compute Engine을 한 달 중 오래 쓰면 자동 적용되는 할인.",
-     "synonyms": ["지속 사용", "sustained use", "SUD"], "links": []}
+    {
+      "id": "customer",
+      "category": "billing",
+      "displayName": "고객 (Customer)",
+      "description": "청구 데이터의 고객 키. 청구 CSV 파일 이름의 고객 부분. 질문의 고객 이름·별칭은 customer_name.name_key로 고객 키에 연결된다.",
+      "synonyms": [
+        "고객사",
+        "회사",
+        "customer",
+        "account"
+      ],
+      "links": [
+        "cost_ontology_raw.billing_cost.customer",
+        "cost_ontology.daily_cost.customer",
+        "cost_ontology.customer_name.customer",
+        "cost_ontology.customer_alias.customer",
+        "cost_ontology.g_customer.customer"
+      ]
+    },
+    {
+      "id": "customer-alias",
+      "category": "billing",
+      "displayName": "고객 별칭 (Customer Alias)",
+      "description": "고객 키의 다른 이름(예: 한글 회사명). 비교 키 name_key = 소문자, 공백·_·- 제거. 그래프에서는 Alias 노드 → ALIAS_OF → Customer.",
+      "synonyms": [
+        "별칭",
+        "한글 이름",
+        "alias"
+      ],
+      "links": [
+        "cost_ontology.customer_alias.alias",
+        "cost_ontology.customer_name.name",
+        "cost_ontology.customer_name.name_key",
+        "cost_ontology.g_alias.name",
+        "cost_ontology.g_alias.name_key"
+      ]
+    },
+    {
+      "id": "invoice-month",
+      "category": "billing",
+      "displayName": "청구월 (Invoice Month)",
+      "description": "청구서 기준 월(해당 월 1일 DATE). CSV INVOICE_MONTH(YYYYMM). 월 비용·전월 대비는 항상 청구월 기준으로 합산한다.",
+      "synonyms": [
+        "청구 월",
+        "월",
+        "invoice month"
+      ],
+      "links": [
+        "cost_ontology_raw.billing_cost.invoice_month",
+        "cost_ontology.daily_cost.invoice_month",
+        "cost_ontology.g_incurred.invoice_month"
+      ]
+    },
+    {
+      "id": "usage-date",
+      "category": "billing",
+      "displayName": "사용일 (Usage Date)",
+      "description": "실제 사용 날짜. 청구월보다 앞 날짜가 섞여 있어 월 합계에는 쓰지 않고 일별 추이에만 쓴다.",
+      "synonyms": [
+        "일자",
+        "날짜",
+        "usage date"
+      ],
+      "links": [
+        "cost_ontology_raw.billing_cost.usage_date",
+        "cost_ontology.daily_cost.usage_date"
+      ]
+    },
+    {
+      "id": "cost",
+      "category": "billing",
+      "displayName": "비용 (Cost)",
+      "description": "크레딧·조정을 포함한 최종 비용(CSV FINAL_COST). 통화 정보는 데이터에 없다. 음수 행은 크레딧·조정.",
+      "synonyms": [
+        "금액",
+        "청구액",
+        "final cost",
+        "cost"
+      ],
+      "links": [
+        "cost_ontology_raw.billing_cost.cost",
+        "cost_ontology.daily_cost.cost",
+        "cost_ontology.g_incurred.cost"
+      ]
+    },
+    {
+      "id": "credit",
+      "category": "billing",
+      "displayName": "크레딧·조정 (Credit / Adjustment)",
+      "description": "비용이 음수인 행. 할인·크레딧·정정이 반영된 것. 크레딧 종류는 청구 CSV에 없다.",
+      "synonyms": [
+        "크레딧",
+        "할인",
+        "조정",
+        "음수 비용",
+        "credit"
+      ],
+      "links": [
+        "cost_ontology_raw.billing_cost.cost"
+      ]
+    },
+    {
+      "id": "usage",
+      "category": "billing",
+      "displayName": "사용량 (Usage)",
+      "description": "사용량 합계. 단위는 사용량 단위 열을 따른다. 단위가 다른 SKU끼리는 더하지 않는다.",
+      "synonyms": [
+        "사용",
+        "usage"
+      ],
+      "links": [
+        "cost_ontology_raw.billing_cost.usage",
+        "cost_ontology.daily_cost.usage",
+        "cost_ontology.g_incurred.usage"
+      ]
+    },
+    {
+      "id": "usage-unit",
+      "category": "billing",
+      "displayName": "사용량 단위 (Usage Unit)",
+      "description": "사용량 단위: bytes, byte-seconds, requests, seconds.",
+      "synonyms": [
+        "단위",
+        "unit"
+      ],
+      "links": [
+        "cost_ontology_raw.billing_cost.usage_unit",
+        "cost_ontology.daily_cost.usage_unit",
+        "cost_ontology.g_sku.usage_unit"
+      ]
+    },
+    {
+      "id": "project",
+      "category": "resource",
+      "displayName": "프로젝트 (Project)",
+      "description": "GCP 프로젝트. 비용이 발생한 리소스 묶음. 그래프에서는 Customer → OWNS → Project.",
+      "synonyms": [
+        "GCP 프로젝트",
+        "project id",
+        "project"
+      ],
+      "links": [
+        "cost_ontology.daily_cost.project_id",
+        "cost_ontology.daily_cost.project_name",
+        "cost_ontology.g_project.project_id",
+        "cost_ontology.g_project.project_name"
+      ]
+    },
+    {
+      "id": "service",
+      "category": "resource",
+      "displayName": "서비스 (Service)",
+      "description": "GCP 서비스(예: Compute Engine, BigQuery, Vertex AI). SKU의 상위 분류. 그래프에서는 Sku → BELONGS_TO → Service.",
+      "synonyms": [
+        "제품",
+        "product",
+        "service"
+      ],
+      "links": [
+        "cost_ontology.daily_cost.service_name",
+        "cost_ontology.g_service.service_name",
+        "cost_ontology.g_sku.service_name"
+      ]
+    },
+    {
+      "id": "sku",
+      "category": "resource",
+      "displayName": "SKU",
+      "description": "서비스 안의 세부 과금 항목. sku_id는 서비스·SKU 이름과 1:1. 그래프에서는 Project → INCURRED(청구월별 비용) → Sku.",
+      "synonyms": [
+        "과금 항목",
+        "sku"
+      ],
+      "links": [
+        "cost_ontology.daily_cost.sku_id",
+        "cost_ontology.daily_cost.sku_name",
+        "cost_ontology.g_sku.sku_id",
+        "cost_ontology.g_sku.sku_name"
+      ]
+    },
+    {
+      "id": "mom",
+      "category": "metric",
+      "displayName": "전월 대비 증감 (MoM)",
+      "description": "해당 청구월 비용 - 직전 청구월 비용. 증감률 = 증감 / 직전 청구월 비용. 직전 비용이 0이면 증감률 없음.",
+      "synonyms": [
+        "MoM",
+        "증감률",
+        "변화",
+        "지난달 대비"
+      ],
+      "links": []
+    },
+    {
+      "id": "share",
+      "category": "metric",
+      "displayName": "비중 (Share)",
+      "description": "같은 청구월 총비용 대비 항목 비용의 비율(%).",
+      "synonyms": [
+        "점유율",
+        "비율",
+        "share"
+      ],
+      "links": []
+    },
+    {
+      "id": "cost-path",
+      "category": "metric",
+      "displayName": "비용 근거 경로 (Cost Path)",
+      "description": "비용이 어디서 나왔는지 보여 주는 그래프 경로: 고객 → 프로젝트 → SKU → 서비스. 그래프 검증된 쿼리(GQL)가 경로 열을 반환한다.",
+      "synonyms": [
+        "근거",
+        "출처",
+        "어디서 나왔나",
+        "drill-down"
+      ],
+      "links": []
+    },
+    {
+      "id": "cud",
+      "category": "finops",
+      "displayName": "약정 사용 할인 (CUD)",
+      "description": "Committed Use Discount. 1년·3년 사용을 약정하고 할인받는 GCP 요금제. 약정 SKU 이름으로 일부 추정할 수 있다.",
+      "synonyms": [
+        "약정",
+        "committed use",
+        "CUD"
+      ],
+      "links": []
+    },
+    {
+      "id": "sud",
+      "category": "finops",
+      "displayName": "지속 사용 할인 (SUD)",
+      "description": "Sustained Use Discount. Compute Engine을 한 달 중 오래 쓰면 자동 적용되는 할인.",
+      "synonyms": [
+        "지속 사용",
+        "sustained use",
+        "SUD"
+      ],
+      "links": []
+    },
+    {
+      "id": "service-alias",
+      "category": "resource",
+      "displayName": "서비스 별칭 (Service Alias)",
+      "description": "서비스 약어·한글 이름(GCE, 빅쿼리 등). service_alias 표에 있고 cost_scope가 자동으로 서비스 이름으로 바꾼다. 비교는 소문자·공백·_·- 제거.",
+      "synonyms": [
+        "약어",
+        "서비스 약칭",
+        "alias"
+      ],
+      "links": [
+        "cost_ontology.service_alias.alias"
+      ]
+    },
+    {
+      "id": "cum-share",
+      "category": "metric",
+      "displayName": "누적 비중 (Cumulative Share)",
+      "description": "비용 큰 순으로 더한 누적 비용 ÷ 결과 전체. 'N개가 전체의 몇 %' 질문에 쓴다(cost_by.cum_share_pct).",
+      "synonyms": [
+        "누적 점유율",
+        "상위 합계 비중",
+        "파레토"
+      ],
+      "links": []
+    },
+    {
+      "id": "cost-rule",
+      "category": "metric",
+      "displayName": "비용 규칙 임계값 (Cost Rule)",
+      "description": "신규·급증 판정 임계값. cost_rule 표의 값이며 customer_item_mom이 읽는다. 바꿀 때는 표만 UPDATE한다.",
+      "synonyms": [
+        "임계값",
+        "판정 기준",
+        "threshold"
+      ],
+      "links": [
+        "cost_ontology.cost_rule"
+      ]
+    }
   ]
 }

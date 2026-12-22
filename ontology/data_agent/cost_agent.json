@@ -14,6 +14,16 @@
               "projectId": "${PROJECT}",
               "datasetId": "cost_ontology",
               "tableId": "customer_name"
+            },
+            {
+              "projectId": "${PROJECT}",
+              "datasetId": "cost_ontology",
+              "tableId": "service_alias"
+            },
+            {
+              "projectId": "${PROJECT}",
+              "datasetId": "cost_ontology",
+              "tableId": "cost_rule"
             }
           ],
           "propertyGraphReferences": [
@@ -25,15 +35,15 @@
           ]
         }
       },
-      "systemInstruction": "너는 GCP 청구 비용 계산 도구다. 규칙:\n1. 숫자는 반드시 아래 예시 쿼리(검증된 쿼리) 중 하나를 파라미터만 바꿔 실행해서 얻는다.\n2. 예시 쿼리로 답할 수 없는 질문이면 SQL을 새로 만들지 말고 '검증된 계산 없음'이라고만 답한다.\n3. 월 비용은 invoice_month(청구월) 기준이다. usage_date는 일별 추이에만 쓴다.\n4. 금액은 반올림하지 말고 쿼리 결과 그대로 보여 준다. 통화 정보는 데이터에 없으므로 원·달러·만 원 같은 단위나 약·대략 같은 어림 표현을 쓰지 않는다.\n5. customer 파라미터에는 질문에 나온 고객 이름을 그대로 넣는다(별칭은 쿼리가 고객 키로 바꾼다). 결과가 비면 고객 목록 쿼리로 확인한다.\n6. 질문 언어와 관계없이 답은 항상 한국어로, 결과 표와 사용한 쿼리 이름을 함께 준다.\n7. 어느 프로젝트·SKU에서 비용이 나왔는지(근거·출처·경로) 묻는 질문은 그래프(GRAPH) 예시 쿼리를 쓰고, 결과 행의 고객 → 프로젝트 → SKU → 서비스 경로를 근거로 보여 준다.\n8. 파라미터 값은 질문에서만 가져온다. 예시 질문에 나온 값(고객 A, BigQuery, 2026년 11월 등)을 그대로 쓰지 않는다. 질문에 서비스 이름이 없으면 service 파라미터가 있는 쿼리 대신 서비스별 쿼리를 쓴다.",
+      "systemInstruction": "너는 GCP 청구 비용 계산 도구다. 규칙:\n1. 숫자는 반드시 아래 예시 쿼리(검증된 쿼리) 중 하나를 파라미터만 바꿔 실행해서 얻는다.\n2. 예시 쿼리로 답할 수 없는 질문이면 SQL을 새로 만들지 말고 '검증된 계산 없음'이라고만 답한다.\n3. 월 비용은 invoice_month(청구월) 기준이다. usage_date는 일별 추이에만 쓴다.\n4. 금액은 반올림하지 말고 쿼리 결과 그대로 보여 준다. 통화 정보는 데이터에 없으므로 원·달러·만 원 같은 단위나 약·대략 같은 어림 표현을 쓰지 않는다.\n5. customer 파라미터에는 질문에 나온 고객 이름을 그대로 넣는다(별칭은 쿼리가 고객 키로 바꾼다).\n6. 질문 언어와 관계없이 답은 항상 한국어로, 결과 표와 사용한 쿼리 이름을 함께 준다.\n7. 어느 프로젝트·SKU에서 비용이 나왔는지(근거·출처·경로) 묻는 질문은 그래프(GRAPH) 예시 쿼리를 쓰고, 결과 행의 고객 → 프로젝트 → SKU → 서비스 경로를 근거로 보여 준다.\n8. 파라미터 값은 질문에서만 가져온다. 예시 질문에 나온 값(고객 A, BigQuery, 2026년 11월 등)을 그대로 쓰지 않는다. 질문에 없는 조건(기간·서비스·사용일)은 ''로 둔다. 개수가 없으면 top은 파라미터 설명의 기본값, order는 'desc'. '하위·가장 적은'은 order='asc'. 여러 달 합계는 month_from~month_to. 예시 질문의 괄호 안 설명은 그 쿼리가 덮는 범위다.\n9. 결과가 0건이면 '이름 목록' 쿼리로 실제 고객·서비스·프로젝트 이름을 확인해 파라미터를 고쳐 한 번만 다시 실행한다. 그래도 0건이면 '데이터 없음'이라고 답한다. 고객이 없으면 고객 목록 쿼리로 확인한다.",
       "exampleQueries": [
         {
           "naturalLanguageQuestion": "등록된 고객과 청구월 목록을 보여 줘",
           "sqlQuery": "SELECT customer, FORMAT_DATE('%Y-%m', invoice_month) AS month, ROUND(SUM(cost), 2) AS cost FROM `${PROJECT}.cost_ontology.daily_cost` GROUP BY customer, month ORDER BY customer, month"
         },
         {
-          "naturalLanguageQuestion": "고객 A의 2026년 11월 총비용은?",
-          "sqlQuery": "SELECT customer, FORMAT_DATE('%Y-%m', invoice_month) AS month, ROUND(SUM(cost), 2) AS total_cost FROM `${PROJECT}.cost_ontology.daily_cost` WHERE customer IN (SELECT customer FROM `${PROJECT}.cost_ontology.customer_name` WHERE name_key = REGEXP_REPLACE(LOWER(@customer), r'[ _-]', '')) AND FORMAT_DATE('%Y-%m', invoice_month) = @month GROUP BY customer, month",
+          "naturalLanguageQuestion": "고객 A의 2026년 11월 총비용은? (기간·서비스·사용일 조건이 있으면 그 범위의 합계와 전체 대비 비중)",
+          "sqlQuery": "SELECT ROUND(cost, 2) AS total_cost, ROUND(total_share_pct, 2) AS share_of_all_services_pct FROM `${PROJECT}.cost_ontology.cost_by`(@customer, 'total', @month_from, @month_to, @service, @date_from, @date_to)",
           "parameters": [
             {
               "name": "customer",
@@ -41,26 +51,327 @@
               "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
             },
             {
-              "name": "month",
+              "name": "month_from",
               "dataType": "STRING",
-              "description": "청구월 YYYY-MM (예: 2026-11)"
+              "description": "청구월 YYYY-MM. 한 달이면 그 달, 기간이면 시작 월. 질문에 월이 없으면 ''"
+            },
+            {
+              "name": "month_to",
+              "dataType": "STRING",
+              "description": "기간의 끝 청구월 YYYY-MM. 한 달 질문이면 ''"
+            },
+            {
+              "name": "service",
+              "dataType": "STRING",
+              "description": "질문에 나온 서비스 이름·약어 그대로(예: GCE, 빅쿼리, Cloud Storage). 서비스 조건이 없으면 ''"
+            },
+            {
+              "name": "date_from",
+              "dataType": "STRING",
+              "description": "사용일 시작 YYYY-MM-DD. 사용일 조건이 없으면 ''"
+            },
+            {
+              "name": "date_to",
+              "dataType": "STRING",
+              "description": "사용일 끝 YYYY-MM-DD. 사용일 조건이 없으면 ''"
             }
           ]
         },
         {
-          "naturalLanguageQuestion": "고객 A의 월별 총비용 추이를 보여 줘",
-          "sqlQuery": "SELECT FORMAT_DATE('%Y-%m', invoice_month) AS month, ROUND(SUM(cost), 2) AS total_cost FROM `${PROJECT}.cost_ontology.daily_cost` WHERE customer IN (SELECT customer FROM `${PROJECT}.cost_ontology.customer_name` WHERE name_key = REGEXP_REPLACE(LOWER(@customer), r'[ _-]', '')) GROUP BY month ORDER BY month",
+          "naturalLanguageQuestion": "고객 A의 월별 총비용 추이를 보여 줘 (서비스 조건 가능)",
+          "sqlQuery": "SELECT item AS month, ROUND(cost, 2) AS cost FROM `${PROJECT}.cost_ontology.cost_by`(@customer, 'month', @month_from, @month_to, @service, @date_from, @date_to) ORDER BY item",
           "parameters": [
             {
               "name": "customer",
               "dataType": "STRING",
               "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+            },
+            {
+              "name": "month_from",
+              "dataType": "STRING",
+              "description": "청구월 YYYY-MM. 한 달이면 그 달, 기간이면 시작 월. 질문에 월이 없으면 ''"
+            },
+            {
+              "name": "month_to",
+              "dataType": "STRING",
+              "description": "기간의 끝 청구월 YYYY-MM. 한 달 질문이면 ''"
+            },
+            {
+              "name": "service",
+              "dataType": "STRING",
+              "description": "질문에 나온 서비스 이름·약어 그대로(예: GCE, 빅쿼리, Cloud Storage). 서비스 조건이 없으면 ''"
+            },
+            {
+              "name": "date_from",
+              "dataType": "STRING",
+              "description": "사용일 시작 YYYY-MM-DD. 사용일 조건이 없으면 ''"
+            },
+            {
+              "name": "date_to",
+              "dataType": "STRING",
+              "description": "사용일 끝 YYYY-MM-DD. 사용일 조건이 없으면 ''"
             }
           ]
         },
         {
-          "naturalLanguageQuestion": "고객 A의 2026년 11월 서비스별 비용 상위 10개는?",
-          "sqlQuery": "SELECT service_name, ROUND(SUM(cost), 2) AS cost, ROUND(SAFE_DIVIDE(SUM(cost), SUM(SUM(cost)) OVER ()) * 100, 2) AS share_pct FROM `${PROJECT}.cost_ontology.daily_cost` WHERE customer IN (SELECT customer FROM `${PROJECT}.cost_ontology.customer_name` WHERE name_key = REGEXP_REPLACE(LOWER(@customer), r'[ _-]', '')) AND FORMAT_DATE('%Y-%m', invoice_month) = @month GROUP BY service_name ORDER BY cost DESC LIMIT 10",
+          "naturalLanguageQuestion": "고객 A의 2026년 11월 서비스별 비용 상위 10개는? (하위·비중·누적 비중·여러 달 합산도 이 쿼리)",
+          "sqlQuery": "SELECT cost_rank, item AS service_name, ROUND(cost, 2) AS cost, ROUND(share_pct, 2) AS share_pct, ROUND(cum_share_pct, 2) AS cum_share_pct FROM `${PROJECT}.cost_ontology.cost_by`(@customer, 'service', @month_from, @month_to, @service, @date_from, @date_to) ORDER BY IF(@order = 'asc', cost, -cost), item LIMIT @top",
+          "parameters": [
+            {
+              "name": "customer",
+              "dataType": "STRING",
+              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+            },
+            {
+              "name": "month_from",
+              "dataType": "STRING",
+              "description": "청구월 YYYY-MM. 한 달이면 그 달, 기간이면 시작 월. 질문에 월이 없으면 ''"
+            },
+            {
+              "name": "month_to",
+              "dataType": "STRING",
+              "description": "기간의 끝 청구월 YYYY-MM. 한 달 질문이면 ''"
+            },
+            {
+              "name": "service",
+              "dataType": "STRING",
+              "description": "질문에 나온 서비스 이름·약어 그대로(예: GCE, 빅쿼리, Cloud Storage). 서비스 조건이 없으면 ''"
+            },
+            {
+              "name": "date_from",
+              "dataType": "STRING",
+              "description": "사용일 시작 YYYY-MM-DD. 사용일 조건이 없으면 ''"
+            },
+            {
+              "name": "date_to",
+              "dataType": "STRING",
+              "description": "사용일 끝 YYYY-MM-DD. 사용일 조건이 없으면 ''"
+            },
+            {
+              "name": "order",
+              "dataType": "STRING",
+              "description": "'desc'(큰 순, 기본) 또는 'asc'(작은 순·하위)"
+            },
+            {
+              "name": "top",
+              "dataType": "INT64",
+              "description": "보여 줄 행 수. 질문에 개수가 없으면 10"
+            }
+          ]
+        },
+        {
+          "naturalLanguageQuestion": "고객 A의 2026년 11월 프로젝트별 비용 상위 10개는? (서비스 조건 가능)",
+          "sqlQuery": "SELECT cost_rank, item AS project_id, project_name, ROUND(cost, 2) AS cost, ROUND(share_pct, 2) AS share_pct FROM `${PROJECT}.cost_ontology.cost_by`(@customer, 'project', @month_from, @month_to, @service, @date_from, @date_to) ORDER BY IF(@order = 'asc', cost, -cost), item LIMIT @top",
+          "parameters": [
+            {
+              "name": "customer",
+              "dataType": "STRING",
+              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+            },
+            {
+              "name": "month_from",
+              "dataType": "STRING",
+              "description": "청구월 YYYY-MM. 한 달이면 그 달, 기간이면 시작 월. 질문에 월이 없으면 ''"
+            },
+            {
+              "name": "month_to",
+              "dataType": "STRING",
+              "description": "기간의 끝 청구월 YYYY-MM. 한 달 질문이면 ''"
+            },
+            {
+              "name": "service",
+              "dataType": "STRING",
+              "description": "질문에 나온 서비스 이름·약어 그대로(예: GCE, 빅쿼리, Cloud Storage). 서비스 조건이 없으면 ''"
+            },
+            {
+              "name": "date_from",
+              "dataType": "STRING",
+              "description": "사용일 시작 YYYY-MM-DD. 사용일 조건이 없으면 ''"
+            },
+            {
+              "name": "date_to",
+              "dataType": "STRING",
+              "description": "사용일 끝 YYYY-MM-DD. 사용일 조건이 없으면 ''"
+            },
+            {
+              "name": "order",
+              "dataType": "STRING",
+              "description": "'desc'(큰 순, 기본) 또는 'asc'(작은 순·하위)"
+            },
+            {
+              "name": "top",
+              "dataType": "INT64",
+              "description": "보여 줄 행 수. 질문에 개수가 없으면 10"
+            }
+          ]
+        },
+        {
+          "naturalLanguageQuestion": "고객 A의 2026년 11월 BigQuery 서비스에서 SKU별 비용·사용량 상위 10개는? (서비스 조건 없이 전체 SKU도 가능)",
+          "sqlQuery": "SELECT cost_rank, service_name, item AS sku_name, usage_unit, ROUND(usage, 2) AS usage, ROUND(cost, 2) AS cost, ROUND(share_pct, 2) AS share_pct FROM `${PROJECT}.cost_ontology.cost_by`(@customer, 'sku', @month_from, @month_to, @service, @date_from, @date_to) ORDER BY IF(@order = 'asc', cost, -cost), item LIMIT @top",
+          "parameters": [
+            {
+              "name": "customer",
+              "dataType": "STRING",
+              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+            },
+            {
+              "name": "month_from",
+              "dataType": "STRING",
+              "description": "청구월 YYYY-MM. 한 달이면 그 달, 기간이면 시작 월. 질문에 월이 없으면 ''"
+            },
+            {
+              "name": "month_to",
+              "dataType": "STRING",
+              "description": "기간의 끝 청구월 YYYY-MM. 한 달 질문이면 ''"
+            },
+            {
+              "name": "service",
+              "dataType": "STRING",
+              "description": "질문에 나온 서비스 이름·약어 그대로(예: GCE, 빅쿼리, Cloud Storage). 서비스 조건이 없으면 ''"
+            },
+            {
+              "name": "date_from",
+              "dataType": "STRING",
+              "description": "사용일 시작 YYYY-MM-DD. 사용일 조건이 없으면 ''"
+            },
+            {
+              "name": "date_to",
+              "dataType": "STRING",
+              "description": "사용일 끝 YYYY-MM-DD. 사용일 조건이 없으면 ''"
+            },
+            {
+              "name": "order",
+              "dataType": "STRING",
+              "description": "'desc'(큰 순, 기본) 또는 'asc'(작은 순·하위)"
+            },
+            {
+              "name": "top",
+              "dataType": "INT64",
+              "description": "보여 줄 행 수. 질문에 개수가 없으면 10"
+            }
+          ]
+        },
+        {
+          "naturalLanguageQuestion": "고객 A의 2026년 11월 청구분 일별 비용 추이는? (서비스·사용일 범위 조건 가능)",
+          "sqlQuery": "SELECT item AS usage_date, ROUND(cost, 2) AS cost FROM `${PROJECT}.cost_ontology.cost_by`(@customer, 'day', @month_from, @month_to, @service, @date_from, @date_to) ORDER BY item",
+          "parameters": [
+            {
+              "name": "customer",
+              "dataType": "STRING",
+              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+            },
+            {
+              "name": "month_from",
+              "dataType": "STRING",
+              "description": "청구월 YYYY-MM. 한 달이면 그 달, 기간이면 시작 월. 질문에 월이 없으면 ''"
+            },
+            {
+              "name": "month_to",
+              "dataType": "STRING",
+              "description": "기간의 끝 청구월 YYYY-MM. 한 달 질문이면 ''"
+            },
+            {
+              "name": "service",
+              "dataType": "STRING",
+              "description": "질문에 나온 서비스 이름·약어 그대로(예: GCE, 빅쿼리, Cloud Storage). 서비스 조건이 없으면 ''"
+            },
+            {
+              "name": "date_from",
+              "dataType": "STRING",
+              "description": "사용일 시작 YYYY-MM-DD. 사용일 조건이 없으면 ''"
+            },
+            {
+              "name": "date_to",
+              "dataType": "STRING",
+              "description": "사용일 끝 YYYY-MM-DD. 사용일 조건이 없으면 ''"
+            }
+          ]
+        },
+        {
+          "naturalLanguageQuestion": "고객 A의 2026년 11월 청구분에서 비용이 가장 큰 날은?",
+          "sqlQuery": "SELECT item AS usage_date, ROUND(cost, 2) AS cost FROM `${PROJECT}.cost_ontology.cost_by`(@customer, 'day', @month_from, @month_to, @service, @date_from, @date_to) ORDER BY IF(@order = 'asc', cost, -cost), item LIMIT @top",
+          "parameters": [
+            {
+              "name": "customer",
+              "dataType": "STRING",
+              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+            },
+            {
+              "name": "month_from",
+              "dataType": "STRING",
+              "description": "청구월 YYYY-MM. 한 달이면 그 달, 기간이면 시작 월. 질문에 월이 없으면 ''"
+            },
+            {
+              "name": "month_to",
+              "dataType": "STRING",
+              "description": "기간의 끝 청구월 YYYY-MM. 한 달 질문이면 ''"
+            },
+            {
+              "name": "service",
+              "dataType": "STRING",
+              "description": "질문에 나온 서비스 이름·약어 그대로(예: GCE, 빅쿼리, Cloud Storage). 서비스 조건이 없으면 ''"
+            },
+            {
+              "name": "date_from",
+              "dataType": "STRING",
+              "description": "사용일 시작 YYYY-MM-DD. 사용일 조건이 없으면 ''"
+            },
+            {
+              "name": "date_to",
+              "dataType": "STRING",
+              "description": "사용일 끝 YYYY-MM-DD. 사용일 조건이 없으면 ''"
+            },
+            {
+              "name": "order",
+              "dataType": "STRING",
+              "description": "'desc'(큰 순, 기본) 또는 'asc'(작은 순·하위)"
+            },
+            {
+              "name": "top",
+              "dataType": "INT64",
+              "description": "보여 줄 행 수. 질문에 개수가 없으면 5"
+            }
+          ]
+        },
+        {
+          "naturalLanguageQuestion": "고객 A의 2026년 11월 청구분 주별(월요일 시작) 비용 추이는?",
+          "sqlQuery": "SELECT item AS week_start, ROUND(cost, 2) AS cost FROM `${PROJECT}.cost_ontology.cost_by`(@customer, 'week', @month_from, @month_to, @service, @date_from, @date_to) ORDER BY item",
+          "parameters": [
+            {
+              "name": "customer",
+              "dataType": "STRING",
+              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+            },
+            {
+              "name": "month_from",
+              "dataType": "STRING",
+              "description": "청구월 YYYY-MM. 한 달이면 그 달, 기간이면 시작 월. 질문에 월이 없으면 ''"
+            },
+            {
+              "name": "month_to",
+              "dataType": "STRING",
+              "description": "기간의 끝 청구월 YYYY-MM. 한 달 질문이면 ''"
+            },
+            {
+              "name": "service",
+              "dataType": "STRING",
+              "description": "질문에 나온 서비스 이름·약어 그대로(예: GCE, 빅쿼리, Cloud Storage). 서비스 조건이 없으면 ''"
+            },
+            {
+              "name": "date_from",
+              "dataType": "STRING",
+              "description": "사용일 시작 YYYY-MM-DD. 사용일 조건이 없으면 ''"
+            },
+            {
+              "name": "date_to",
+              "dataType": "STRING",
+              "description": "사용일 끝 YYYY-MM-DD. 사용일 조건이 없으면 ''"
+            }
+          ]
+        },
+        {
+          "naturalLanguageQuestion": "고객 A의 2026년 11월 총비용과 전월 대비 증감률은?",
+          "sqlQuery": "WITH m AS (SELECT invoice_month, SUM(cost) AS cost FROM `${PROJECT}.cost_ontology.customer_cost`(@customer) GROUP BY invoice_month) SELECT FORMAT_DATE('%Y-%m', cur.invoice_month) AS month, ROUND(cur.cost, 2) AS total_cost, ROUND(prev.cost, 2) AS prev_total_cost, ROUND(cur.cost - prev.cost, 2) AS diff, ROUND(SAFE_DIVIDE(cur.cost - prev.cost, prev.cost) * 100, 2) AS diff_pct FROM m AS cur LEFT JOIN m AS prev ON prev.invoice_month = DATE_SUB(cur.invoice_month, INTERVAL 1 MONTH) WHERE cur.invoice_month = PARSE_DATE('%Y-%m', @month)",
           "parameters": [
             {
               "name": "customer",
@@ -75,14 +386,155 @@
           ]
         },
         {
-          "naturalLanguageQuestion": "고객 A의 2026년 11월 Compute Engine(GCE) 서비스 비용은 얼마야? (서비스 하나의 월 비용 합계)",
-          "sqlQuery": "SELECT service_name, FORMAT_DATE('%Y-%m', invoice_month) AS month, ROUND(SUM(cost), 2) AS cost FROM `${PROJECT}.cost_ontology.daily_cost` WHERE customer IN (SELECT customer FROM `${PROJECT}.cost_ontology.customer_name` WHERE name_key = REGEXP_REPLACE(LOWER(@customer), r'[ _-]', '')) AND FORMAT_DATE('%Y-%m', invoice_month) = @month AND service_name = @service GROUP BY service_name, month",
+          "naturalLanguageQuestion": "고객 A의 2026년 11월 서비스별 전월 대비 비용 증감은?",
+          "sqlQuery": "SELECT item AS service_name, ROUND(prev, 2) AS prev_cost, ROUND(cur, 2) AS cur_cost, ROUND(diff, 2) AS diff, ROUND(diff_ratio * 100, 2) AS diff_pct FROM `${PROJECT}.cost_ontology.customer_item_mom`(@customer, @month, @service) WHERE level = 'service' ORDER BY ABS(diff) DESC, item LIMIT @top",
           "parameters": [
             {
               "name": "customer",
               "dataType": "STRING",
               "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
             },
+            {
+              "name": "month",
+              "dataType": "STRING",
+              "description": "비교 기준 청구월 YYYY-MM (직전 월과 비교)"
+            },
+            {
+              "name": "service",
+              "dataType": "STRING",
+              "description": "질문에 나온 서비스 이름·약어 그대로(예: GCE, 빅쿼리, Cloud Storage). 서비스 조건이 없으면 ''"
+            },
+            {
+              "name": "top",
+              "dataType": "INT64",
+              "description": "보여 줄 행 수. 질문에 개수가 없으면 15"
+            }
+          ]
+        },
+        {
+          "naturalLanguageQuestion": "고객 A의 2026년 11월 프로젝트별 전월 대비 비용 증감은? (서비스 조건 가능)",
+          "sqlQuery": "SELECT item AS project_id, ROUND(prev, 2) AS prev_cost, ROUND(cur, 2) AS cur_cost, ROUND(diff, 2) AS diff, ROUND(diff_ratio * 100, 2) AS diff_pct FROM `${PROJECT}.cost_ontology.customer_item_mom`(@customer, @month, @service) WHERE level = 'project' ORDER BY ABS(diff) DESC, item LIMIT @top",
+          "parameters": [
+            {
+              "name": "customer",
+              "dataType": "STRING",
+              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+            },
+            {
+              "name": "month",
+              "dataType": "STRING",
+              "description": "비교 기준 청구월 YYYY-MM (직전 월과 비교)"
+            },
+            {
+              "name": "service",
+              "dataType": "STRING",
+              "description": "질문에 나온 서비스 이름·약어 그대로(예: GCE, 빅쿼리, Cloud Storage). 서비스 조건이 없으면 ''"
+            },
+            {
+              "name": "top",
+              "dataType": "INT64",
+              "description": "보여 줄 행 수. 질문에 개수가 없으면 15"
+            }
+          ]
+        },
+        {
+          "naturalLanguageQuestion": "고객 A의 2026년 11월 BigQuery 서비스 안에서 SKU별 전월 대비 증감은? (가장 많이 늘어난 서비스의 증가 원인 SKU, 서비스 조건 없이 전체 SKU도 가능)",
+          "sqlQuery": "SELECT service_name, item AS sku_name, ROUND(prev, 2) AS prev_cost, ROUND(cur, 2) AS cur_cost, ROUND(diff, 2) AS diff, ROUND(diff_ratio * 100, 2) AS diff_pct FROM `${PROJECT}.cost_ontology.customer_item_mom`(@customer, @month, @service) WHERE level = 'sku' AND has_prev ORDER BY ABS(diff) DESC, item LIMIT @top",
+          "parameters": [
+            {
+              "name": "customer",
+              "dataType": "STRING",
+              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+            },
+            {
+              "name": "month",
+              "dataType": "STRING",
+              "description": "비교 기준 청구월 YYYY-MM (직전 월과 비교)"
+            },
+            {
+              "name": "service",
+              "dataType": "STRING",
+              "description": "질문에 나온 서비스 이름·약어 그대로(예: GCE, 빅쿼리, Cloud Storage). 서비스 조건이 없으면 ''"
+            },
+            {
+              "name": "top",
+              "dataType": "INT64",
+              "description": "보여 줄 행 수. 질문에 개수가 없으면 20"
+            }
+          ]
+        },
+        {
+          "naturalLanguageQuestion": "고객 A의 2026년 11월에 새로 생긴(신규) 서비스나 SKU는? (신규 규칙: 전월 1만 미만 → 이번 달 max(50만, 총비용 0.2%) 이상)",
+          "sqlQuery": "SELECT level, service_name, item, ROUND(prev, 2) AS prev_cost, ROUND(cur, 2) AS cur_cost, ROUND(diff, 2) AS diff, ROUND(diff_ratio * 100, 2) AS diff_pct FROM `${PROJECT}.cost_ontology.customer_item_mom`(@customer, @month, @service) WHERE is_new ORDER BY diff DESC, item LIMIT @top",
+          "parameters": [
+            {
+              "name": "customer",
+              "dataType": "STRING",
+              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+            },
+            {
+              "name": "month",
+              "dataType": "STRING",
+              "description": "비교 기준 청구월 YYYY-MM (직전 월과 비교)"
+            },
+            {
+              "name": "service",
+              "dataType": "STRING",
+              "description": "질문에 나온 서비스 이름·약어 그대로(예: GCE, 빅쿼리, Cloud Storage). 서비스 조건이 없으면 ''"
+            },
+            {
+              "name": "top",
+              "dataType": "INT64",
+              "description": "보여 줄 행 수. 질문에 개수가 없으면 20"
+            }
+          ]
+        },
+        {
+          "naturalLanguageQuestion": "고객 A의 2026년 11월 급증 판정된 서비스·SKU는? (급증 규칙: 전월 대비 30% 이상, 증가액 max(100만, 총비용 0.5%) 이상, 전월 1만 이상)",
+          "sqlQuery": "SELECT level, service_name, item, ROUND(prev, 2) AS prev_cost, ROUND(cur, 2) AS cur_cost, ROUND(diff, 2) AS diff, ROUND(diff_ratio * 100, 2) AS diff_pct FROM `${PROJECT}.cost_ontology.customer_item_mom`(@customer, @month, @service) WHERE is_surge ORDER BY diff DESC, item LIMIT @top",
+          "parameters": [
+            {
+              "name": "customer",
+              "dataType": "STRING",
+              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+            },
+            {
+              "name": "month",
+              "dataType": "STRING",
+              "description": "비교 기준 청구월 YYYY-MM (직전 월과 비교)"
+            },
+            {
+              "name": "service",
+              "dataType": "STRING",
+              "description": "질문에 나온 서비스 이름·약어 그대로(예: GCE, 빅쿼리, Cloud Storage). 서비스 조건이 없으면 ''"
+            },
+            {
+              "name": "top",
+              "dataType": "INT64",
+              "description": "보여 줄 행 수. 질문에 개수가 없으면 20"
+            }
+          ]
+        },
+        {
+          "naturalLanguageQuestion": "고객 A의 2026년 11월 VM 약정(CUD) 비중은? (Compute Engine 약정 비용 ÷ (약정 + GCE 온디맨드 vCPU·메모리), 추정치)",
+          "sqlQuery": "WITH b AS (SELECT service_name, sku_name, cost FROM `${PROJECT}.cost_ontology.customer_cost`(@customer) WHERE invoice_month = PARSE_DATE('%Y-%m', @month)), x AS (SELECT SUM(IF(service_name LIKE '%Compute Engine%' AND REGEXP_CONTAINS(sku_name, r'Commitment|Committed Use|\\b[13] ?Years?\\b|\\b[13] ?Yr\\b|Annual Commit'), cost, 0)) AS commit_cost, SUM(IF(service_name LIKE '%Compute Engine%' AND REGEXP_CONTAINS(sku_name, r'Core|Ram|RAM|Instance') AND NOT REGEXP_CONTAINS(sku_name, r'Commitment|Committed|Sole Tenancy|TPU|Tpu|GPU|Nvidia|NVIDIA'), cost, 0)) AS ondemand_cost FROM b) SELECT ROUND(commit_cost, 2) AS commit_cost, ROUND(ondemand_cost, 2) AS ondemand_cost, ROUND(SAFE_DIVIDE(commit_cost, commit_cost + ondemand_cost) * 100, 2) AS commit_pct FROM x",
+          "parameters": [
+            {
+              "name": "customer",
+              "dataType": "STRING",
+              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+            },
+            {
+              "name": "month",
+              "dataType": "STRING",
+              "description": "청구월 YYYY-MM"
+            }
+          ]
+        },
+        {
+          "naturalLanguageQuestion": "2026년 11월 BigQuery 비용 비중이 가장 높은 고객사는? (고객 간 비교, 내부용)",
+          "sqlQuery": "WITH m AS (SELECT customer, service_name, SUM(cost) AS cost FROM `${PROJECT}.cost_ontology.daily_cost` WHERE invoice_month = PARSE_DATE('%Y-%m', @month) GROUP BY customer, service_name) SELECT customer, ROUND(SUM(IF(service_name = @service, cost, 0)), 2) AS service_cost, ROUND(SAFE_DIVIDE(SUM(IF(service_name = @service, cost, 0)), SUM(cost)) * 100, 2) AS share_pct FROM m GROUP BY customer ORDER BY share_pct DESC",
+          "parameters": [
             {
               "name": "month",
               "dataType": "STRING",
@@ -96,8 +548,8 @@
           ]
         },
         {
-          "naturalLanguageQuestion": "고객 A의 2026년 11월 서비스별 전월 대비 비용 증감은?",
-          "sqlQuery": "WITH m AS (SELECT service_name, invoice_month, SUM(cost) AS cost FROM `${PROJECT}.cost_ontology.daily_cost` WHERE customer IN (SELECT customer FROM `${PROJECT}.cost_ontology.customer_name` WHERE name_key = REGEXP_REPLACE(LOWER(@customer), r'[ _-]', '')) GROUP BY service_name, invoice_month), cur AS (SELECT * FROM m WHERE FORMAT_DATE('%Y-%m', invoice_month) = @month), prev AS (SELECT * FROM m WHERE invoice_month = DATE_SUB(PARSE_DATE('%Y-%m', @month), INTERVAL 1 MONTH)) SELECT COALESCE(cur.service_name, prev.service_name) AS service_name, ROUND(IFNULL(prev.cost, 0), 2) AS prev_cost, ROUND(IFNULL(cur.cost, 0), 2) AS cur_cost, ROUND(IFNULL(cur.cost, 0) - IFNULL(prev.cost, 0), 2) AS diff, ROUND(SAFE_DIVIDE(IFNULL(cur.cost, 0) - prev.cost, prev.cost) * 100, 2) AS diff_pct FROM cur FULL JOIN prev USING (service_name) ORDER BY ABS(IFNULL(cur.cost, 0) - IFNULL(prev.cost, 0)) DESC LIMIT 15",
+          "naturalLanguageQuestion": "고객 A의 2026년 11월 크레딧·조정(음수 비용) 합계는 서비스별로 얼마야?",
+          "sqlQuery": "SELECT service_name, ROUND(SUM(cost), 2) AS negative_cost, COUNT(*) AS rows_n FROM `${PROJECT}.cost_ontology.cost_scope`(@customer, @month_from, @month_to, @service, '', '') WHERE cost < 0 GROUP BY service_name ORDER BY negative_cost, service_name",
           "parameters": [
             {
               "name": "customer",
@@ -105,62 +557,30 @@
               "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
             },
             {
-              "name": "month",
+              "name": "month_from",
               "dataType": "STRING",
-              "description": "비교 기준 청구월 YYYY-MM (직전 월과 비교)"
-            }
-          ]
-        },
-        {
-          "naturalLanguageQuestion": "고객 A의 2026년 11월 프로젝트별 비용 상위 10개는?",
-          "sqlQuery": "SELECT project_id, project_name, ROUND(SUM(cost), 2) AS cost FROM `${PROJECT}.cost_ontology.daily_cost` WHERE customer IN (SELECT customer FROM `${PROJECT}.cost_ontology.customer_name` WHERE name_key = REGEXP_REPLACE(LOWER(@customer), r'[ _-]', '')) AND FORMAT_DATE('%Y-%m', invoice_month) = @month GROUP BY project_id, project_name ORDER BY cost DESC LIMIT 10",
-          "parameters": [
-            {
-              "name": "customer",
-              "dataType": "STRING",
-              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
+              "description": "청구월 YYYY-MM. 한 달이면 그 달, 기간이면 시작 월. 질문에 월이 없으면 ''"
             },
             {
-              "name": "month",
+              "name": "month_to",
               "dataType": "STRING",
-              "description": "청구월 YYYY-MM"
-            }
-          ]
-        },
-        {
-          "naturalLanguageQuestion": "고객 A의 2026년 11월 BigQuery 서비스에서 SKU별 비용 상위 10개는?",
-          "sqlQuery": "SELECT sku_name, usage_unit, ROUND(SUM(usage), 2) AS usage, ROUND(SUM(cost), 2) AS cost FROM `${PROJECT}.cost_ontology.daily_cost` WHERE customer IN (SELECT customer FROM `${PROJECT}.cost_ontology.customer_name` WHERE name_key = REGEXP_REPLACE(LOWER(@customer), r'[ _-]', '')) AND FORMAT_DATE('%Y-%m', invoice_month) = @month AND service_name = @service GROUP BY sku_name, usage_unit ORDER BY cost DESC LIMIT 10",
-          "parameters": [
-            {
-              "name": "customer",
-              "dataType": "STRING",
-              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
-            },
-            {
-              "name": "month",
-              "dataType": "STRING",
-              "description": "청구월 YYYY-MM"
+              "description": "기간의 끝 청구월 YYYY-MM. 한 달 질문이면 ''"
             },
             {
               "name": "service",
               "dataType": "STRING",
-              "description": "service_name 값 그대로(예: BigQuery, Compute Engine)"
+              "description": "질문에 나온 서비스 이름·약어 그대로(예: GCE, 빅쿼리, Cloud Storage). 서비스 조건이 없으면 ''"
             }
           ]
         },
         {
-          "naturalLanguageQuestion": "고객 A의 2026년 11월 청구분 일별 비용 추이는?",
-          "sqlQuery": "SELECT usage_date, ROUND(SUM(cost), 2) AS cost FROM `${PROJECT}.cost_ontology.daily_cost` WHERE customer IN (SELECT customer FROM `${PROJECT}.cost_ontology.customer_name` WHERE name_key = REGEXP_REPLACE(LOWER(@customer), r'[ _-]', '')) AND FORMAT_DATE('%Y-%m', invoice_month) = @month GROUP BY usage_date ORDER BY usage_date",
+          "naturalLanguageQuestion": "고객 A에 있는 서비스·프로젝트 이름과 서비스 별칭 목록 (결과가 0건일 때 이름 확인용)",
+          "sqlQuery": "SELECT 'service' AS kind, item AS name, CAST(NULL AS STRING) AS detail FROM `${PROJECT}.cost_ontology.cost_by`(@customer, 'service', '', '', '', '', '') UNION ALL SELECT 'project', item, project_name FROM `${PROJECT}.cost_ontology.cost_by`(@customer, 'project', '', '', '', '', '') UNION ALL SELECT 'alias', alias, service_name FROM `${PROJECT}.cost_ontology.service_alias` ORDER BY kind, name",
           "parameters": [
             {
               "name": "customer",
               "dataType": "STRING",
               "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
-            },
-            {
-              "name": "month",
-              "dataType": "STRING",
-              "description": "청구월 YYYY-MM"
             }
           ]
         },
@@ -226,145 +646,44 @@
               "description": "SKU·서비스 이름에 들어갈 영문 키워드(예: GPU, Storage, Network)"
             }
           ]
-        },
-        {
-          "naturalLanguageQuestion": "고객 A의 2026년 11월 총비용과 전월 대비 증감률은?",
-          "sqlQuery": "WITH m AS (SELECT invoice_month, SUM(cost) AS cost FROM `${PROJECT}.cost_ontology.daily_cost` WHERE customer IN (SELECT customer FROM `${PROJECT}.cost_ontology.customer_name` WHERE name_key = REGEXP_REPLACE(LOWER(@customer), r'[ _-]', '')) GROUP BY invoice_month) SELECT FORMAT_DATE('%Y-%m', cur.invoice_month) AS month, ROUND(cur.cost, 2) AS total_cost, ROUND(prev.cost, 2) AS prev_total_cost, ROUND(cur.cost - prev.cost, 2) AS diff, ROUND(SAFE_DIVIDE(cur.cost - prev.cost, prev.cost) * 100, 2) AS diff_pct FROM m AS cur LEFT JOIN m AS prev ON prev.invoice_month = DATE_SUB(cur.invoice_month, INTERVAL 1 MONTH) WHERE cur.invoice_month = PARSE_DATE('%Y-%m', @month)",
-          "parameters": [
-            {
-              "name": "customer",
-              "dataType": "STRING",
-              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
-            },
-            {
-              "name": "month",
-              "dataType": "STRING",
-              "description": "청구월 YYYY-MM"
-            }
-          ]
-        },
-        {
-          "naturalLanguageQuestion": "고객 A의 2026년 11월에 새로 생긴(신규) 서비스나 SKU는? (신규 규칙: 전월 1만 미만 → 이번 달 max(50만, 총비용 0.2%) 이상)",
-          "sqlQuery": "WITH b AS (SELECT * FROM `${PROJECT}.cost_ontology.daily_cost` WHERE customer IN (SELECT customer FROM `${PROJECT}.cost_ontology.customer_name` WHERE name_key = REGEXP_REPLACE(LOWER(@customer), r'[ _-]', '')) AND invoice_month IN (PARSE_DATE('%Y-%m', @month), DATE_SUB(PARSE_DATE('%Y-%m', @month), INTERVAL 1 MONTH))), i AS (SELECT 'service' AS level, service_name, service_name AS item, invoice_month, cost FROM b UNION ALL SELECT 'sku' AS level, service_name, sku_name AS item, invoice_month, cost FROM b), a AS (SELECT level, service_name, item, SUM(IF(invoice_month = PARSE_DATE('%Y-%m', @month), cost, 0)) AS cur, SUM(IF(invoice_month < PARSE_DATE('%Y-%m', @month), cost, 0)) AS prev FROM i GROUP BY level, service_name, item), t AS (SELECT SUM(cur) AS total, (SELECT COUNT(*) > 0 FROM b WHERE invoice_month < PARSE_DATE('%Y-%m', @month)) AS has_prev FROM a WHERE level = 'service') SELECT level, service_name, item, ROUND(prev, 2) AS prev_cost, ROUND(cur, 2) AS cur_cost, ROUND(cur - prev, 2) AS diff, ROUND(SAFE_DIVIDE(cur - prev, prev) * 100, 2) AS diff_pct FROM a, t WHERE has_prev AND prev < 10000 AND cur >= GREATEST(500000, total * 0.002) ORDER BY diff DESC LIMIT 20",
-          "parameters": [
-            {
-              "name": "customer",
-              "dataType": "STRING",
-              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
-            },
-            {
-              "name": "month",
-              "dataType": "STRING",
-              "description": "청구월 YYYY-MM"
-            }
-          ]
-        },
-        {
-          "naturalLanguageQuestion": "고객 A의 2026년 11월 급증 판정된 서비스·SKU는? (급증 규칙: 전월 대비 30% 이상, 증가액 max(100만, 총비용 0.5%) 이상, 전월 1만 이상)",
-          "sqlQuery": "WITH b AS (SELECT * FROM `${PROJECT}.cost_ontology.daily_cost` WHERE customer IN (SELECT customer FROM `${PROJECT}.cost_ontology.customer_name` WHERE name_key = REGEXP_REPLACE(LOWER(@customer), r'[ _-]', '')) AND invoice_month IN (PARSE_DATE('%Y-%m', @month), DATE_SUB(PARSE_DATE('%Y-%m', @month), INTERVAL 1 MONTH))), i AS (SELECT 'service' AS level, service_name, service_name AS item, invoice_month, cost FROM b UNION ALL SELECT 'sku' AS level, service_name, sku_name AS item, invoice_month, cost FROM b), a AS (SELECT level, service_name, item, SUM(IF(invoice_month = PARSE_DATE('%Y-%m', @month), cost, 0)) AS cur, SUM(IF(invoice_month < PARSE_DATE('%Y-%m', @month), cost, 0)) AS prev FROM i GROUP BY level, service_name, item), t AS (SELECT SUM(cur) AS total, (SELECT COUNT(*) > 0 FROM b WHERE invoice_month < PARSE_DATE('%Y-%m', @month)) AS has_prev FROM a WHERE level = 'service') SELECT level, service_name, item, ROUND(prev, 2) AS prev_cost, ROUND(cur, 2) AS cur_cost, ROUND(cur - prev, 2) AS diff, ROUND(SAFE_DIVIDE(cur - prev, prev) * 100, 2) AS diff_pct FROM a, t WHERE has_prev AND prev >= 10000 AND SAFE_DIVIDE(cur - prev, prev) >= 0.3 AND cur - prev >= GREATEST(1000000, total * 0.005) ORDER BY diff DESC LIMIT 20",
-          "parameters": [
-            {
-              "name": "customer",
-              "dataType": "STRING",
-              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
-            },
-            {
-              "name": "month",
-              "dataType": "STRING",
-              "description": "청구월 YYYY-MM"
-            }
-          ]
-        },
-        {
-          "naturalLanguageQuestion": "고객 A의 2026년 11월 BigQuery 서비스 안에서 SKU별 전월 대비 증감은? (가장 많이 늘어난 서비스의 증가 원인 SKU)",
-          "sqlQuery": "WITH b AS (SELECT * FROM `${PROJECT}.cost_ontology.daily_cost` WHERE customer IN (SELECT customer FROM `${PROJECT}.cost_ontology.customer_name` WHERE name_key = REGEXP_REPLACE(LOWER(@customer), r'[ _-]', '')) AND invoice_month IN (PARSE_DATE('%Y-%m', @month), DATE_SUB(PARSE_DATE('%Y-%m', @month), INTERVAL 1 MONTH))), i AS (SELECT 'sku' AS level, service_name, sku_name AS item, invoice_month, cost FROM b), a AS (SELECT level, service_name, item, SUM(IF(invoice_month = PARSE_DATE('%Y-%m', @month), cost, 0)) AS cur, SUM(IF(invoice_month < PARSE_DATE('%Y-%m', @month), cost, 0)) AS prev FROM i GROUP BY level, service_name, item), t AS (SELECT SUM(cur) AS total, (SELECT COUNT(*) > 0 FROM b WHERE invoice_month < PARSE_DATE('%Y-%m', @month)) AS has_prev FROM a WHERE level = 'service') SELECT level, service_name, item, ROUND(prev, 2) AS prev_cost, ROUND(cur, 2) AS cur_cost, ROUND(cur - prev, 2) AS diff, ROUND(SAFE_DIVIDE(cur - prev, prev) * 100, 2) AS diff_pct FROM a, t WHERE has_prev AND service_name = @service ORDER BY ABS(diff) DESC LIMIT 20",
-          "parameters": [
-            {
-              "name": "customer",
-              "dataType": "STRING",
-              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
-            },
-            {
-              "name": "month",
-              "dataType": "STRING",
-              "description": "청구월 YYYY-MM"
-            },
-            {
-              "name": "service",
-              "dataType": "STRING",
-              "description": "service_name 값 그대로(예: BigQuery, Compute Engine. GCE→Compute Engine, GCS→Cloud Storage)"
-            }
-          ]
-        },
-        {
-          "naturalLanguageQuestion": "고객 A의 2026년 11월 VM 약정(CUD) 비중은? (Compute Engine 약정 비용 ÷ (약정 + GCE 온디맨드 vCPU·메모리), 추정치)",
-          "sqlQuery": "WITH b AS (SELECT service_name, sku_name, cost FROM `${PROJECT}.cost_ontology.daily_cost` WHERE customer IN (SELECT customer FROM `${PROJECT}.cost_ontology.customer_name` WHERE name_key = REGEXP_REPLACE(LOWER(@customer), r'[ _-]', '')) AND invoice_month = PARSE_DATE('%Y-%m', @month)), x AS (SELECT SUM(IF(service_name LIKE '%Compute Engine%' AND REGEXP_CONTAINS(sku_name, r'Commitment|Committed Use|\\b[13] ?Years?\\b|\\b[13] ?Yr\\b|Annual Commit'), cost, 0)) AS commit_cost, SUM(IF(service_name LIKE '%Compute Engine%' AND REGEXP_CONTAINS(sku_name, r'Core|Ram|RAM|Instance') AND NOT REGEXP_CONTAINS(sku_name, r'Commitment|Committed|Sole Tenancy|TPU|Tpu|GPU|Nvidia|NVIDIA'), cost, 0)) AS ondemand_cost FROM b) SELECT ROUND(commit_cost, 2) AS commit_cost, ROUND(ondemand_cost, 2) AS ondemand_cost, ROUND(SAFE_DIVIDE(commit_cost, commit_cost + ondemand_cost) * 100, 2) AS commit_pct FROM x",
-          "parameters": [
-            {
-              "name": "customer",
-              "dataType": "STRING",
-              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
-            },
-            {
-              "name": "month",
-              "dataType": "STRING",
-              "description": "청구월 YYYY-MM"
-            }
-          ]
-        },
-        {
-          "naturalLanguageQuestion": "2026년 11월 BigQuery 비용 비중이 가장 높은 고객사는? (고객 간 비교, 내부용)",
-          "sqlQuery": "WITH m AS (SELECT customer, service_name, SUM(cost) AS cost FROM `${PROJECT}.cost_ontology.daily_cost` WHERE invoice_month = PARSE_DATE('%Y-%m', @month) GROUP BY customer, service_name) SELECT customer, ROUND(SUM(IF(service_name = @service, cost, 0)), 2) AS service_cost, ROUND(SAFE_DIVIDE(SUM(IF(service_name = @service, cost, 0)), SUM(cost)) * 100, 2) AS share_pct FROM m GROUP BY customer ORDER BY share_pct DESC",
-          "parameters": [
-            {
-              "name": "month",
-              "dataType": "STRING",
-              "description": "청구월 YYYY-MM"
-            },
-            {
-              "name": "service",
-              "dataType": "STRING",
-              "description": "service_name 값 그대로(예: BigQuery, Compute Engine. GCE→Compute Engine, GCS→Cloud Storage)"
-            }
-          ]
-        },
-        {
-          "naturalLanguageQuestion": "고객 A의 2026년 11월 크레딧·조정(음수 비용) 합계는 서비스별로 얼마야?",
-          "sqlQuery": "SELECT service_name, ROUND(SUM(cost), 2) AS negative_cost, COUNT(*) AS rows_n FROM `${PROJECT}.cost_ontology.daily_cost` WHERE customer IN (SELECT customer FROM `${PROJECT}.cost_ontology.customer_name` WHERE name_key = REGEXP_REPLACE(LOWER(@customer), r'[ _-]', '')) AND invoice_month = PARSE_DATE('%Y-%m', @month) AND cost < 0 GROUP BY service_name ORDER BY negative_cost",
-          "parameters": [
-            {
-              "name": "customer",
-              "dataType": "STRING",
-              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
-            },
-            {
-              "name": "month",
-              "dataType": "STRING",
-              "description": "청구월 YYYY-MM"
-            }
-          ]
-        },
-        {
-          "naturalLanguageQuestion": "고객 A의 2026년 11월 청구분에서 비용이 가장 큰 날은?",
-          "sqlQuery": "SELECT usage_date, ROUND(SUM(cost), 2) AS cost FROM `${PROJECT}.cost_ontology.daily_cost` WHERE customer IN (SELECT customer FROM `${PROJECT}.cost_ontology.customer_name` WHERE name_key = REGEXP_REPLACE(LOWER(@customer), r'[ _-]', '')) AND invoice_month = PARSE_DATE('%Y-%m', @month) GROUP BY usage_date ORDER BY cost DESC LIMIT 5",
-          "parameters": [
-            {
-              "name": "customer",
-              "dataType": "STRING",
-              "description": "질문에 나온 고객 이름 그대로(별칭 가능)"
-            },
-            {
-              "name": "month",
-              "dataType": "STRING",
-              "description": "청구월 YYYY-MM"
-            }
-          ]
         }
       ],
       "options": {
         "datasource": {
           "bigQueryMaxBilledBytes": "1073741824"
         }
+      },
+      "userFunctions": {
+        "bqRoutines": [
+          {
+            "routineReference": {
+              "projectId": "${PROJECT}",
+              "datasetId": "cost_ontology",
+              "routineId": "customer_cost"
+            }
+          },
+          {
+            "routineReference": {
+              "projectId": "${PROJECT}",
+              "datasetId": "cost_ontology",
+              "routineId": "cost_scope"
+            }
+          },
+          {
+            "routineReference": {
+              "projectId": "${PROJECT}",
+              "datasetId": "cost_ontology",
+              "routineId": "cost_by"
+            }
+          },
+          {
+            "routineReference": {
+              "projectId": "${PROJECT}",
+              "datasetId": "cost_ontology",
+              "routineId": "customer_item_mom"
+            }
+          }
+        ]
       }
     }
   }
