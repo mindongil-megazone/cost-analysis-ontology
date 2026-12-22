@@ -149,7 +149,7 @@ def table(e: dict) -> str:
 
 def citation(e: dict) -> str:
     p = ", ".join(f"{k}={v}" for k, v in (e.get("params") or {}).items())
-    return f'근거: 검증된 쿼리 "{e["verified_query"]}" · 파라미터 {p or "없음"} · 데이터 cost_ontology(청구월 기준)'
+    return f'근거: 검증된 쿼리(예시 문장) "{e["verified_query"]}" · 실제 파라미터 {p or "없음"} · 데이터 cost_ontology(청구월 기준)'
 
 
 def guard(text: str, evs: list[dict]) -> str:
@@ -221,42 +221,56 @@ RULES = """규칙 (반드시 지킴)
    - 질문에 서비스 이름이 없고 '가장 많이 늘어난 서비스' 같은 조건만 있으면, 먼저 서비스별 전월 대비 증감 결과로 서비스를 정한 뒤 그 서비스로 SKU 쿼리를 다시 묻는다(서비스를 추측하지 않는다).
    - '비용 분석해줘'처럼 넓은 질문은 총비용·전월 대비 증감률과 서비스별 증감을 함께 보여 준다.
    - 용어·표·열의 뜻만 묻는 질문은 ask_data_agent 없이 search_entries 결과(용어집 용어)와 필요 시 lookup_context로 답한다.
-3. 적재된 청구월: {months}. 연도 없는 N월·'지난달'·'최신'은 이 목록으로 정한다. 목록에 없는 월은 지어내지 말고 '데이터 없음'과 최신 청구월을 안내한다.
+3. 적재된 청구월: {months}. 연도 없는 N월·'지난달'·'최신'은 이 목록으로 정한다. 목록에 없는 월은 지어내지 말고 '데이터 없음'과 최신 청구월을 안내한다. {customers}
 4. 데이터에 없는 것(리전·라벨·크레딧 종류·통화·결제 계정·AWS 등 다른 클라우드·미래 예측)은 '데이터에 없음'이라고 답한다.
 5. 답 형식(한국어, 간결한 마크다운):
-   - 결과 행을 표로 그대로(최대 10행). 금액은 rows 값 그대로, 통화 단위·'약' 같은 어림 표현을 붙이지 않는다.
+   - 결과 행을 표로 그대로(최대 10행). 열 이름은 한글로 바꿔도 된다(prev_cost→전월 비용, cur_cost→당월 비용, diff→증감액, diff_pct→증감률(%), service_name→서비스, sku_name/item→SKU, project_name→프로젝트).
+   - 금액은 rows 값 그대로 쓰되 천 단위 쉼표는 붙인다(예: 1234567.89 → 1,234,567.89). 반올림·단위 변환(만·억)·통화 단위·'약' 같은 어림 표현은 쓰지 않는다.
    - '근거:' 줄은 시스템이 자동으로 붙이니 쓰지 않는다. 결과 행에 없는 숫자를 쓰면 시스템이 답 전체를 결과 표로 바꾼다.
    - 해석·권고는 rows에 있는 숫자만 인용하고, 일반 Google Cloud 지식에 근거한 권고는 '일반 권고'라고 표시한다.
+   - rows에 없는 원인(사용량 증가·단가 변화·설정 변경 등)을 단정하지 않는다. 'SKU X의 비용 증가가 가장 컸다'처럼 rows가 보여 주는 사실만 쓴다.
 6. '조회해 보겠습니다'로 끝내지 말고 필요한 도구를 모두 부른 뒤 답을 완성한다."""
 
 CLIENT = """
 [고객용 모드] 고객에게 그대로 전달되는 답이다. 다른 고객사 이름, 내부 점수·가설·미팅 질문·영업 전략, 'Hyperbilling' 같은 내부 시스템 이름을 쓰지 않는다. 정중한 존댓말로 쓴다."""
 
-_months = {"t": 0.0, "v": ""}
+_loaded = {"t": 0.0, "v": ("", 0, "")}
 
 
-def months() -> str:
-    """적재된 청구월 목록(고객 이름 없음). 월 확인용 데이터 에이전트 호출(약 12초)을 없애려고 프롬프트에 넣는다."""
-    # ponytail: 10분 캐시·BQ 직접 조회 1건, 실패하면 빈 값(그때는 모델이 사용자에게 월을 묻는다)
-    if time.time() - _months["t"] > 600:
+def loaded() -> tuple[str, int, str]:
+    """적재 현황(청구월 목록, 고객 수, 고객이 1곳일 때 그 이름). 월·고객 확인용 데이터 에이전트 호출을 없애려고 프롬프트에 넣는다.
+    고객 이름은 1곳뿐일 때만 쓴다(여러 곳이면 이름을 프롬프트에 넣지 않아 client 모드 노출 위험 없음)."""
+    # ponytail: 10분 캐시·BQ 직접 조회 1건, 실패하면 빈 값(그때는 모델이 사용자에게 월·고객을 묻는다)
+    if time.time() - _loaded["t"] > 600:
         try:
             from google.cloud import bigquery
-            sql = (f"SELECT STRING_AGG(m, ', ' ORDER BY m) FROM (SELECT DISTINCT FORMAT_DATE('%Y-%m', invoice_month) m "
-                   f"FROM `{PROJECT}.cost_ontology.daily_cost`)")
-            _months["v"] = next(iter(bigquery.Client(project=PROJECT, credentials=_cred, location="asia-northeast3")
-                                     .query(sql).result()))[0] or ""
+            t = f"`{PROJECT}.cost_ontology.daily_cost`"
+            sql = (f"SELECT (SELECT STRING_AGG(m, ', ' ORDER BY m) FROM (SELECT DISTINCT FORMAT_DATE('%Y-%m', invoice_month) m "
+                   f"FROM {t})), COUNT(DISTINCT customer), MIN(customer) FROM {t}")
+            r = next(iter(bigquery.Client(project=PROJECT, credentials=_cred, location="asia-northeast3").query(sql).result()))
+            _loaded["v"] = (r[0] or "", r[1] or 0, r[2] if r[1] == 1 else "")
         except Exception:
-            _months["v"] = ""
-        _months["t"] = time.time()
-    return _months["v"] or "확인 불가(사용자에게 청구월을 묻는다)"
+            _loaded["v"] = ("", 0, "")
+        _loaded["t"] = time.time()
+    return _loaded["v"]
+
+
+def customer_rule(n: int, name: str) -> str:
+    if n == 1:
+        return (f"적재된 고객은 1곳({name})뿐이다. 질문에 고객이 없으면 되묻지 말고 이 고객으로 조회하고, "
+                f"답 첫 줄에 '고객: {name} 기준'이라고 밝힌다.")
+    return "질문에 고객이 없으면 고객 이름을 묻는다(고객 이름을 예로 들지 않는다)."
 
 
 def instruction_for(role: str):
     def _ins(ctx: ReadonlyContext) -> str:
         today = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 9 * 3600))
+        ms, n, name = loaded()
         return (f"너는 Google Cloud 청구 비용 온톨로지의 '{role}' 담당 에이전트다. 오늘은 {today}(KST). "
                 "데이터는 매달 수동 적재되어 청구월이 오늘보다 1~2달 늦다.\n\n"
-                + ROLES[role] + "\n\n" + RULES.replace("{months}", months()) + (CLIENT if mode_of(ctx) == "client" else ""))
+                + ROLES[role] + "\n\n"
+                + RULES.replace("{months}", ms or "확인 불가(사용자에게 청구월을 묻는다)").replace("{customers}", customer_rule(n, name))
+                + (CLIENT if mode_of(ctx) == "client" else ""))
     return _ins
 
 
@@ -317,7 +331,8 @@ def demo():
     assert unverified("약 120만 내외", ev) == [1200000.0] and unverified("임계 1만 원", ev) == [10000.0]
     g = guard("A는 2,469,135원입니다.\n근거: 지어낸 근거", ev)
     assert g.startswith("결과 행에 없는") and "| A | 1234567.891 | 0.0899 |" in g and "지어낸" not in g, g
-    assert g.endswith('근거: 검증된 쿼리 "월 총비용 (임계 0.2%)" · 파라미터 month=2026-11 · 데이터 cost_ontology(청구월 기준)'), g
+    assert g.endswith('근거: 검증된 쿼리(예시 문장) "월 총비용 (임계 0.2%)" · 실제 파라미터 month=2026-11 · 데이터 cost_ontology(청구월 기준)'), g
+    assert "되묻지 말고" in customer_rule(1, "X") and "X" not in customer_rule(2, "X")
     assert guard("A는 1,234,567원입니다.", ev).startswith("A는 1,234,567원입니다.\n\n근거:")
     assert guard("총 5,000원", []).startswith("검증된 계산 없음") and guard("데이터에 없음", []) == "데이터에 없음"
     print("demo ok")

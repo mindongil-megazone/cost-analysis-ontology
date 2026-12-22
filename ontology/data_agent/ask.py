@@ -27,7 +27,7 @@ def ask(s, project, agent_id, q):
             mq = d["matchedQuery"]
             basis.append("matched")
             sql.append({"example": mq.get("exampleQuery", {}).get("naturalLanguageQuestion", ""),
-                        "params": {p["name"]: p["value"] for p in mq.get("queryParameterValues", [])}})
+                        "params": {p["name"]: p.get("value", "") for p in mq.get("queryParameterValues", [])}})
         if "generatedSql" in d:
             basis.append("generated")
             sql.append(d["generatedSql"])
