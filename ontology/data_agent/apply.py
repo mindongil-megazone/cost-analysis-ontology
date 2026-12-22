@@ -1,6 +1,6 @@
 """데이터 에이전트 생성·갱신 (Conversational Analytics API v1).
 
-목적: cost_agent.json(지시문·용어·검증된 쿼리)을 GCP 데이터 에이전트에 반영한다.
+목적: cost_agent.json(지시문·검증된 쿼리) + ../kc/glossary.json(용어, KC 용어집과 같은 원본)을 GCP 데이터 에이전트에 반영한다.
 입력: --project, --agent-id(기본 cost-ontology), cost_agent.json 안의 ${PROJECT}는 --project로 바뀐다.
 출력: 생성/갱신된 데이터 에이전트 이름. 이미 있으면 PATCH(published context 전체 교체).
 실행: python ontology/data_agent/apply.py --project <PROJECT_ID>
@@ -19,6 +19,9 @@ a = ap.parse_args()
 
 body = json.loads((pathlib.Path(__file__).parent / "cost_agent.json").read_text(encoding="utf-8")
                   .replace("${PROJECT}", a.project))
+G = json.loads((pathlib.Path(__file__).parent.parent / "kc" / "glossary.json").read_text(encoding="utf-8"))
+body["dataAnalyticsAgent"]["publishedContext"]["glossaryTerms"] = [
+    {"displayName": t["displayName"], "description": t["description"], "labels": t.get("synonyms", [])} for t in G["terms"]]
 s = AuthorizedSession(google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])[0])
 parent = f"projects/{a.project}/locations/global"
 name = f"{parent}/dataAgents/{a.agent_id}"
