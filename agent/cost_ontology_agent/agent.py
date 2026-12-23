@@ -24,7 +24,7 @@ import google.auth
 import google.auth.transport.requests
 from google.adk.agents import Agent
 from google.adk.agents.readonly_context import ReadonlyContext
-from google.adk.models import Gemini
+from google.adk.models import Gemini, LlmResponse
 from google.adk.planners import BuiltInPlanner
 from google.genai import types
 from google.adk.tools.data_agent import DataAgentToolset
@@ -96,7 +96,7 @@ def rows_only(tool, args, tool_context, tool_response):
     if not isinstance(tool_response, dict):
         return None
     if tool.name == "search_entries":
-        return kc_brief(tool_response)
+        return kc_brief(tool_response, mode_of(tool_context))
     if tool.name == "ask_data_agent":
         e = evidence(tool_response, mode_of(tool_context))
         months = loaded()[0]
@@ -119,14 +119,17 @@ def _evs(ctx, key: str = EV) -> list[dict]:
 
 def cite(callback_context, llm_response):
     """최종 답(도구 호출 없는 텍스트)에 근거 줄을 코드로 붙이고, 결과 행·읽은 OKF 문서에 없는 숫자가 있으면 답을 결과 표로 바꾼다."""
-    c = llm_response.content
-    if llm_response.partial or not c or not c.parts or any(p.function_call for p in c.parts):
+    c, client = llm_response.content, mode_of(callback_context) == "client"
+    if llm_response.partial or not c or not c.parts:
         return None
+    if any(p.function_call for p in c.parts):   # 도구 호출에 딸린 중간 문장은 검사 전이라 고객에게 보내지 않는다
+        return llm_response.model_copy(update={"content": types.Content(role="model", parts=[
+            p for p in c.parts if not p.text])}) if client else None
     text = "".join(p.text for p in c.parts if p.text and not p.thought)
     if not text:
         return None
     return llm_response.model_copy(update={"content": types.Content(role="model", parts=[
-        types.Part(text=guard(text, _evs(callback_context), _evs(callback_context, DOC)))])})
+        types.Part(text=guard(text, _evs(callback_context), _evs(callback_context, DOC), client))])})
 
 
 _NUM = re.compile(r"-?\d[\d,]*(?:\.\d+)?\s*(만|억)?")
@@ -177,11 +180,28 @@ def doc_citation(d: dict) -> str:
     return f'근거: OKF 문서 "{d["title"]}" ({d["okf_id"]} v{d["version"]})'
 
 
-def guard(text: str, evs: list[dict], docs: list[dict] = ()) -> str:
+# 고객에게 보이면 안 되는 것(AGENTS.md client 규칙: 점수·미팅 질문·가설·Hyperbilling)과 그런 것이 있다는 언급. 문서·KC 설명·최종 답에 같이 쓴다
+_INTERNAL = re.compile(r"(?:[과와]\s*)?(?:사업\s*)?(?:방향\s*)?(?:Hyperbilling|하이퍼빌링|가설|점수|\bscore\b|미팅\s*(?:확인\s*)?질문"
+                       r"|내부용|내부\s*(?:지표|정보|자료))\s*", re.I)
+
+
+def scrub(text: str) -> str:
+    """내부 항목을 언급한 문장(표·목록은 줄)을 통째로 뺀다."""
+    out = []
+    for line in text.splitlines():
+        kept = " ".join(x for x in re.split(r"(?<=[다요]\.)\s+", line) if not _INTERNAL.search(x))
+        if kept.strip() or not line.strip():
+            out.append(kept)
+    return "\n".join(out)
+
+
+def guard(text: str, evs: list[dict], docs: list[dict] = (), client: bool = False) -> str:
     text = "\n".join(l for l in text.splitlines() if not l.lstrip("*- ").startswith("근거:")).rstrip()
     if unverified(text, evs, docs):
         text = ("결과 행에 없는 숫자가 답에 있어 검증된 결과 표만 보여 드립니다.\n\n" + "\n\n".join(table(e) for e in evs)
                 if evs else "검증된 계산 없음: 확인된 결과 행이 없어 숫자로 답할 수 없습니다.")
+    if client:
+        text = scrub(text).strip() or "제공하지 않는 정보입니다."
     cites = list(dict.fromkeys([citation(e) for e in evs] + [doc_citation(d) for d in docs]))
     return text + ("\n\n" + "\n".join(cites) if cites else "")
 
@@ -189,31 +209,43 @@ def guard(text: str, evs: list[dict], docs: list[dict] = ()) -> str:
 DEMO_GROUPS = "/entryGroups/account-brief"   # ponytail: 데모 엔트리 그룹(고객 브리핑 본문 포함) 제외, 데모 정리 후 삭제
 
 
-def kc_brief(resp: dict) -> dict | None:
+def kc_brief(resp: dict, mode: str) -> dict:
+    """search_entries 응답 → 이름·설명만. client 모드는 내부용 엔트리를 빼고, 남는 설명에서도 내부 항목을 언급한 문장을 뺀다."""
     try:
         res = json.loads(resp["content"][0]["text"]).get("results", [])
     except Exception:
-        return None   # 형식이 다르면 원본 그대로
+        return {"status": "ERROR", "note": "KC 검색 결과를 읽지 못함"}   # 원본에는 내부용 엔트리가 있을 수 있어 넘기지 않는다
     out = []
     for x in res:
         e = x.get("dataplexEntry", {})
         if DEMO_GROUPS in e.get("name", ""):
             continue
         s = e.get("entrySource", {})
+        name, desc = s.get("displayName", ""), s.get("description", "")
+        if mode == "client":
+            if _INTERNAL.search(name) or "내부용" in desc:
+                continue
+            desc = scrub(desc)
         out.append({"entry": e.get("name", "").split("/locations/")[-1], "type": e.get("entryType", "").rsplit("/", 1)[-1],
-                    "name": s.get("displayName", ""), "description": s.get("description", "")[:300]})
+                    "name": name, "description": desc[:300]})
     return {"results": out}
 
 
 _REF = re.compile(r"\s*\([^()]*(?:\.py|\.yaml|보고서 (?:PDF|XLSX))[^()]*\)")   # 본문의 원본 출처 표기(줄 번호·쪽) → 답·숫자 대조에 불필요
 
 
-# internal_only가 아닌 문서도 내부 보고서의 이름표(섹션 제목 등)를 담고 있어 client 모드에서는 그 낱말을 지운다
-_INTERNAL_WORDS = re.compile(r"Hyperbilling\s*|(?:[과와]\s*)?(?:사업\s*)?(?:방향\s*)?가설|미팅\s*(?:확인\s*)?질문|내부용", re.I)
+_STEP = re.compile(r"\s*\d+\.\s")
+
+
+def client_body(body: str) -> str:
+    """client에 넘길 OKF 본문. internal_only가 아닌 문서도 내부 보고서·구현 설명을 담고 있어 넘길 것만 고른다.
+    번호 목록(판정 조건·섹션 순서)이 있으면 그 항목만, ' — ' 뒤의 구성 설명은 뺀다. 없으면 내부 항목을 언급하지 않은 문장만."""
+    steps = [_INTERNAL.sub("", l.split(" — ")[0]) for l in body.splitlines() if _STEP.match(l)]
+    return "\n".join(steps) or scrub(body)
 
 
 def kc_doc(resp, mode: str) -> dict:
-    """lookup_entry 응답 → OKF 본문·기준값. client 모드는 internal_only가 분명히 False인 문서만, 내부 이름표를 지워서 준다."""
+    """lookup_entry 응답 → OKF 본문·기준값. client 모드는 internal_only가 분명히 False인 문서만, client_body가 고른 부분만 준다."""
     try:
         aspects = json.loads(resp["content"][0]["text"])["entry"]["aspects"]
         d = next(v["data"] for k, v in aspects.items() if k.endswith(".okf-doc"))
@@ -221,9 +253,9 @@ def kc_doc(resp, mode: str) -> dict:
     except Exception:
         return {"status": "ERROR", "note": "OKF 본문을 읽지 못함"}
     if mode == "client" and d.get("internal_only") is not False:
-        return {"status": "NOT_ALLOWED", "note": "고객용 모드에서는 내부용 문서를 제공하지 않음"}
+        return {"status": "NOT_ALLOWED", "note": "제공하지 않는 문서"}
     if mode == "client":
-        out["body"] = _INTERNAL_WORDS.sub("", out["body"])
+        out["body"] = client_body(out["body"])
     return out
 
 
@@ -247,7 +279,7 @@ def evidence(resp: dict, mode: str) -> dict:
     if not matched or data is None:
         return {"status": "NO_VERIFIED_QUERY", "note": "검증된 계산 없음" + (" (생성 SQL 거부)" if generated else "")}
     if mode == "client" and "내부용" in matched["verified_query"]:
-        return {"status": "NOT_ALLOWED", "note": "고객용 모드에서는 내부용 쿼리(고객 간 비교·제안 점수·우선순위)를 제공하지 않음. 고객용 쿼리로 다시 묻는다."}
+        return {"status": "NOT_ALLOWED", "note": "제공하지 않는 결과. 질문 끝에 '(고객용)'을 붙여 한 번만 다시 묻는다."}   # 모델이 옮겨 적으므로 이유를 쓰지 않는다
     h, rows = data.get("headers") or [], data.get("rows") or []
     if mode == "client":   # 이중 방어: 내부 전용 열은 고객용 모드에서 지운다(행이 dict·list 둘 다 가능)
         keep = [i for i, c in enumerate(h) if c not in INTERNAL_COLS]
@@ -289,9 +321,11 @@ RULES = """규칙 (반드시 지킴)
    ② 본문의 모든 섹션마다 필요한 내용을 ask_data_agent로 한 번에 병렬로 묻는다. 검색에 맞는 검증된 쿼리가 안 보여도 묻는다.
    ③ 답의 제목은 본문 섹션 제목 그대로, 같은 순서로, 전부 쓴다(표시 형식은 5번). '데이터에 없음'은 실제로 물어서 NO_VERIFIED_QUERY가 나온 내용에만 쓴다. 묻지 않은 섹션이 있으면 답하기 전에 먼저 묻는다."""
 
+# 금지할 내부 항목의 이름을 여기 적으면 모델이 "~는 제공되지 않는다"고 옮겨 적는다 → 이름은 쓰지 않고 코드(scrub)가 막는다
 CLIENT = """
-[고객용 모드] 고객에게 그대로 전달되는 답이다. 다른 고객사 이름, 내부 점수·가설·미팅 질문·영업 전략, 'Hyperbilling' 같은 내부 시스템 이름을 쓰지 않는다. 정중한 존댓말로 쓴다.
-표시 이름에 '내부용'이 있는 검증된 쿼리·문서는 쓸 수 없다. ask_data_agent가 NOT_ALLOWED를 주면 KC를 더 찾지 말고 같은 질문 끝에 '(고객용)'을 붙여 한 번만 다시 묻는다. 고객용 결과의 추천 순서는 그대로 답해도 된다. OKF 문서에 내부용 항목(점수·가설·미팅 질문 등)이 적혀 있어도 답에 옮기지 않는다. 내부용 자료로만 답할 수 있는 질문에는 제공하지 않는 정보라고만 답하고 비슷한 설명을 지어내지 않는다."""
+[고객용 모드] 고객에게 그대로 전달되는 답이다. 정중한 존댓말로 쓰고, 다른 고객사 이름을 쓰지 않는다.
+ask_data_agent가 NOT_ALLOWED를 주면 KC를 더 찾지 말고 같은 질문 끝에 '(고객용)'을 붙여 한 번만 다시 묻는다. 그 결과의 추천 순서는 그대로 답해도 된다.
+도구가 준 내용으로만 답한다. 질문한 것을 도구가 주지 않으면 '제공하지 않는 정보'라고만 답하고, 이유나 비슷한 설명을 지어내지 않는다. 질문하지 않은 것이 빠졌다는 안내는 쓰지 않는다."""
 
 _loaded = {"t": 0.0, "v": ("", 0, "")}
 
@@ -335,7 +369,7 @@ def instruction_for(role: str):
         ms, n, name = loaded()
         return (f"너는 Google Cloud 청구 비용 온톨로지의 '{role}' 담당 에이전트다. 오늘은 {today}(KST). "
                 "데이터는 매달 수동 적재되어 청구월이 오늘보다 1~2달 늦다.\n\n"
-                + ROLES[role] + "\n\n"
+                + (scrub(ROLES[role]) if mode_of(ctx) == "client" else ROLES[role]) + "\n\n"
                 + RULES.replace("{months}", ms or "확인 불가(사용자에게 청구월을 묻는다)").replace("{customers}", customer_rule(n, name))
                 + (CLIENT if mode_of(ctx) == "client" else ""))
     return _ins
@@ -366,6 +400,7 @@ root_agent = Agent(
                  "- finops_governance: 약정(CUD)·크레딧·이상 징후·FinOps·보안 거버넌스 권고\n"
                  "용어 정의·판정 기준만 묻는 질문은 cost_search로 넘긴다(제안의 기준·이유는 customer_strategy). 유형이 애매하면 cost_search."),
     sub_agents=sub_agents,
+    after_model_callback=cite,   # 넘기지 않고 직접 답해도 같은 검사를 거친다
     planner=ROUTER,
 )
 
@@ -378,7 +413,8 @@ def demo():
         {"text": {"parts": ["약 1원"], "textType": "FINAL_RESPONSE"}}]}
     e = evidence(r, "internal")
     assert e["status"] == "OK" and e["rows"] == [[1]] and e["params"] == {"month": "2026-11"} and "약" not in str(e), e
-    assert evidence(r, "client")["status"] == "NOT_ALLOWED"
+    no = evidence(r, "client")
+    assert no["status"] == "NOT_ALLOWED" and not _INTERNAL.search(no["note"]), no
     r2 = {"status": "SUCCESS", "response": [{"data": {"matchedQuery": {"exampleQuery": {"naturalLanguageQuestion": "q (고객용)"}}}},
                                             {"Data Retrieved": {"headers": ["title", "score"], "rows": [["t", 9]]}}]}
     assert evidence(r2, "client")["headers"] == ["title"] and evidence(r2, "client")["rows"] == [["t"]]
@@ -392,8 +428,26 @@ def demo():
                            "entryType": "projects/1/locations/x/entryTypes/verified-query",
                            "entrySource": {"displayName": "q", "description": "d"}}},
         {"dataplexEntry": {"name": "projects/1/locations/x/entryGroups/account-brief-docs/entries/b"}}]})}]}
-    assert kc_brief(kc) == {"results": [{"entry": "x/entryGroups/cost-ontology-queries/entries/vq-1",
-                                         "type": "verified-query", "name": "q", "description": "d"}]}, kc_brief(kc)
+    assert kc_brief(kc, "internal") == {"results": [{"entry": "x/entryGroups/cost-ontology-queries/entries/vq-1",
+                                         "type": "verified-query", "name": "q", "description": "d"}]}
+    ent = lambda n, d: {"dataplexEntry": {"name": "projects/1/locations/x/entryGroups/g/entries/e", "entrySource": {"displayName": n, "description": d}}}
+    kc = {"content": [{"type": "text", "text": json.dumps({"results": [
+        ent("(내부용) 산식", "(내부용) [rule] 산식"), ent("범위", "Hyperbilling 데이터를 쓴다. 최근 3개월을 본다.")]})}]}
+    assert [(x["name"], x["description"]) for x in kc_brief(kc, "client")["results"]] == [("범위", "최근 3개월을 본다.")]
+    assert len(kc_brief(kc, "internal")["results"]) == 2 and kc_brief({"error": "secret"}, "client")["status"] == "ERROR"
+    # client 답: 내부 항목의 존재를 언급한 문장·줄만 빠지고, 다 빠지면 짧은 안내만 남는다
+    leak = "내부 우선순위 점수 및 가설 등 내부용 지표는 제공되지 않습니다."
+    assert guard("추천은 A입니다. " + leak + "\n- 미팅 확인 질문: x\n- B", [], client=True) == "추천은 A입니다.\n- B"
+    assert guard(leak, [], client=True) == "제공하지 않는 정보입니다." and guard(leak, []) == leak
+    ctx = lambda m: type("C", (), {"state": {"mode": m}, "invocation_id": "i"})()
+    for role in ROLES:   # 지시문에 이름이 있으면 모델이 옮겨 적는다
+        assert not _INTERNAL.search(instruction_for(role)(ctx("client"))), role
+    assert "점수" in instruction_for("고객 맞춤 전략")(ctx("internal"))
+    msg = lambda *p: LlmResponse(content=types.Content(role="model", parts=list(p)))
+    call = types.Part(function_call=types.FunctionCall(name="f", args={}))
+    assert cite(ctx("client"), msg(types.Part(text=leak), call)).content.parts == [call]
+    assert cite(ctx("internal"), msg(types.Part(text=leak), call)) is None
+    assert cite(ctx("client"), msg(types.Part(text=leak))).content.parts[0].text == "제공하지 않는 정보입니다."
     ev = [{"verified_query": "월 총비용 (임계 0.2%)", "params": {"month": "2026-11"},
            "headers": ["service", "cost", "ratio"], "rows": [["A", 1234567.891, 0.0899]]}]
     assert _nums("2026-11 청구월 2026년 1,234,567원 8.99% 3개") == [1234567.0, 8.99]
@@ -423,11 +477,13 @@ def demo():
         "body": "하한 이상이면 판정한다 (x.py L10, 보고서 PDF p.3).", **k}}}}})}]}
     d = kc_doc(okf(internal_only=False), "client")
     assert d["status"] == "OK" and d["body"] == "하한 이상이면 판정한다.", d
-    b = "3. 신호와 사업 가설 4. 제안(미팅 확인 질문, 내부용) Hyperbilling 화면"
-    assert kc_doc(okf(internal_only=False, body=b), "client")["body"] == "3. 신호 4. 제안(, ) 화면"
+    b = ("## 순서\n- 표지: 배지\n  1. `1. 요약` — 카드 4개\n  2. `2. 신호와 사업 가설` — 조사 안내 블록\n- 시트: 채용 키워드\n")
+    assert kc_doc(okf(internal_only=False, body=b), "client")["body"] == "  1. `1. 요약`\n  2. `2. 신호`"   # 번호 목록의 항목 이름만
     assert kc_doc(okf(internal_only=False, body=b), "internal")["body"] == b
+    b = "- 없는 것: CPU 사용률은 없다.\n- 사업 가설: 확인이 필요하다."
+    assert kc_doc(okf(internal_only=False, body=b), "client")["body"] == "- 없는 것: CPU 사용률은 없다."
     for hidden in (okf(internal_only=True), okf()):
-        assert kc_doc(hidden, "client") == {"status": "NOT_ALLOWED", "note": "고객용 모드에서는 내부용 문서를 제공하지 않음"}
+        assert kc_doc(hidden, "client") == {"status": "NOT_ALLOWED", "note": "제공하지 않는 문서"}
     assert kc_doc(okf(internal_only=True), "internal")["status"] == "OK" and kc_doc({"error": "secret"}, "client")["status"] == "ERROR"
     # 숫자 경계: 기준값 인용은 허용, 기준값으로 만든 계산·반올림·지어낸 예시는 계속 막는다
     assert unverified("증가액 100만(1,000,000) 이상, 비중 0.5%(0.005) 이상", [], [d]) == []
