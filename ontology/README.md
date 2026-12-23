@@ -19,7 +19,7 @@
 | `load_billing.ps1` | PowerShell (bq CLI 3줄) | CSV 1개 적재 → `billing_cost` 교체 → `graph.sql` 재실행 |
 | `kc/glossary.json` | JSON | **용어집 SSOT**: KC 용어집 `cost-ontology`(분류 4·용어 16·동의어·열 연결). 데이터 에이전트 용어도 여기서 읽음 |
 | `kc/sync_glossary.py` | Python (gcloud + REST) | `glossary.json` → KC 용어집·분류·용어 upsert + 용어↔BQ 열 `definition` 링크(gcloud에 링크 명령이 없어 REST). JSON에서 지운 항목은 KC에서 자동 삭제 안 함 |
-| `data_agent/cost_agent.json` | JSON | 데이터 에이전트 정의: 지시문, **검증된 쿼리 20개**(파라미터 SQL 17 + 그래프 GQL 3) |
+| `data_agent/cost_agent.json` | JSON | 데이터 에이전트 정의: 지시문, **검증된 쿼리 29개**(파라미터 SQL 26 + 그래프 GQL 3) |
 | `data_agent/apply.py` | Python (REST 1회) | `cost_agent.json` + `kc/glossary.json`(용어)을 GCP에 생성/갱신. gcloud·Terraform에 데이터 에이전트 명령이 없어서 남긴 사설 코드 |
 | `data_agent/sync_kc.py` | Python (REST) | 검증된 쿼리 → KC 엔트리 그룹 `cost-ontology-queries`(엔트리 타입·aspect `verified-query`: 질문·언어·쿼리·파라미터·출처). 에이전트가 KC 자연어 검색으로 승인된 계산을 찾게 함 |
 | `data_agent/ask.py` | Python | 자연어 질문 → 근거 종류(matched/generated/none)·파라미터·응답 시간 확인 |
@@ -27,6 +27,7 @@
 ## 1. 처음 만들 때 / 구조를 바꿀 때
 
 ```powershell
+$env:PYTHONUTF8='1'   # 없으면 bq가 표준 입력을 cp949로 읽어 SQL의 한글이 깨진다
 cmd /c "bq --project_id=<PROJECT_ID> --location=asia-northeast3 query --use_legacy_sql=false < ontology\bq\tables.sql"
 cmd /c "bq --project_id=<PROJECT_ID> --location=asia-northeast3 query --use_legacy_sql=false < ontology\bq\graph.sql"
 ```

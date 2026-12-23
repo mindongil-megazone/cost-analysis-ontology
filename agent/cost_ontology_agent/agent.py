@@ -99,6 +99,10 @@ def rows_only(tool, args, tool_context, tool_response):
         return kc_brief(tool_response)
     if tool.name == "ask_data_agent":
         e = evidence(tool_response, mode_of(tool_context))
+        months = loaded()[0]
+        if e["status"] == "OK" and not_loaded(e["params"], months):
+            return {"status": "NO_DATA", "params": e["params"],
+                    "note": f"조회된 월이 적재된 청구월({months})에 없어 결과를 버림. 질문의 월이 목록에 있으면 그 월(YYYY-MM)을 문장에 넣어 한 번만 다시 묻고, 없으면 '데이터 없음'으로 답한다."}
         if e["status"] == "OK":
             tool_context.state[EV] = {"inv": tool_context.invocation_id, "items": _evs(tool_context) + [e]}
         return e
@@ -310,6 +314,14 @@ def loaded() -> tuple[str, int, str]:
     return _loaded["v"]
 
 
+def not_loaded(params: dict, months: str) -> bool:
+    """데이터 에이전트가 실제로 쓴 월이 적재된 청구월과 하나도 겹치지 않는가. 비용이 없는 달에도 행을 주는 쿼리(항상 나오는 제안)가 있어 0건만으로는 못 거른다."""
+    # ponytail: 전체 고객의 청구월 기준, 고객별로 다른 적재 월까지는 가리지 않는다
+    lo = params.get("month") or params.get("month_from")
+    hi = params.get("month") or params.get("month_to") or lo
+    return bool(lo and months) and not any(lo <= m <= hi for m in months.split(", "))
+
+
 def customer_rule(n: int, name: str) -> str:
     if n == 1:
         return (f"적재된 고객은 1곳({name})뿐이다. 질문에 고객이 없으면 되묻지 말고 이 고객으로 조회하고, "
@@ -391,6 +403,10 @@ def demo():
     g = guard("A는 2,469,135원입니다.\n근거: 지어낸 근거", ev)
     assert g.startswith("결과 행에 없는") and "| A | 1234567.891 | 0.0899 |" in g and "지어낸" not in g, g
     assert g.endswith('근거: 검증된 쿼리(예시 문장) "월 총비용 (임계 0.2%)" · 실제 파라미터 month=2026-11 · 데이터 cost_ontology(청구월 기준)'), g
+    ms = "2026-10, 2026-11"
+    assert not_loaded({"month": "2026-12"}, ms) and not_loaded({"month_from": "2025-09", "month_to": ""}, ms)
+    assert not any(not_loaded(p, ms) for p in ({"month": "2026-11"}, {"month_from": "2026-09", "month_to": "2026-10"}, {"month_from": ""}, {}))
+    assert not not_loaded({"month": "2026-12"}, "")   # 적재 월 조회 실패 시 막지 않는다
     assert "되묻지 말고" in customer_rule(1, "X") and "X" not in customer_rule(2, "X")
     assert guard("A는 1,234,567원입니다.", ev).startswith("A는 1,234,567원입니다.\n\n근거:")
     assert guard("총 5,000원", []).startswith("검증된 계산 없음") and guard("데이터에 없음", []) == "데이터에 없음"

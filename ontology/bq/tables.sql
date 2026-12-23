@@ -483,3 +483,77 @@ SELECT rk.kind, rk.rec_rank, rk.id AS offer_id, rk.title, rk.category, rk.suppor
             THEN '높음' WHEN rk.score >= r.mid_min THEN '중간' ELSE '낮음' END AS priority,
        rk.score, rk.hypothesis, rk.questions
 FROM rk CROSS JOIN r;
+
+-- p11: 급증·신규·연속 증가 SKU의 증가 원인 추정. 대상 판정은 item_change(임계값: cost_rule), 약정 SKU는 signal 표의 commitments 신호.
+-- 전월 비용·사용량이 모두 있으면 증가액 = 사용량 변화분(전월 단가 기준) + 단가 변화분(이번 달 사용량 기준)으로 나누고 큰 쪽을 원인으로 본다. 사업적 원인은 추정하지 않는다.
+CREATE OR REPLACE TABLE FUNCTION cost_ontology.sku_cause(p_customer STRING, p_month STRING, p_service STRING)
+OPTIONS (description = '기준월에 급증·신규·연속 증가로 판정된 SKU의 증가 원인 추정(cause): 사용량 증가 | 단가 상승 | 신규 사용 | 약정 신규 구매 | 약정 증액·갱신 | 판단 불가. 사용량·단가 변화분은 둘 다 비교할 수 있을 때만 있다.')
+AS
+WITH u AS (
+  SELECT service_name, sku_name, APPROX_TOP_COUNT(usage_unit, 1)[SAFE_OFFSET(0)].value AS usage_unit,
+         IFNULL(SUM(IF(invoice_month < PARSE_DATE('%Y-%m', p_month), usage, 0)), 0) AS prev_usage,
+         IFNULL(SUM(IF(invoice_month = PARSE_DATE('%Y-%m', p_month), usage, 0)), 0) AS cur_usage
+  FROM cost_ontology.cost_scope(p_customer, FORMAT_DATE('%Y-%m', DATE_SUB(PARSE_DATE('%Y-%m', p_month), INTERVAL 1 MONTH)), p_month, p_service, '', '')
+  GROUP BY service_name, sku_name),
+x AS (
+  SELECT i.service_name, i.item AS sku_name, i.is_surge, i.is_new, i.is_rising, i.prev, i.cur, i.diff, u.usage_unit, u.prev_usage, u.cur_usage,
+         c.sku_name IS NOT NULL AS is_commit,
+         c.sku_name IS NULL AND i.prev > 0 AND u.prev_usage > 0 AND u.cur_usage > 0 AS can_split
+  FROM cost_ontology.item_change(p_customer, p_month, p_service) AS i
+  JOIN u ON u.service_name IS NOT DISTINCT FROM i.service_name AND u.sku_name IS NOT DISTINCT FROM i.item
+  LEFT JOIN (SELECT service_name, sku_name FROM cost_ontology.signal_match(p_customer, p_month) WHERE signal_id = 'commitments') AS c
+    ON c.service_name IS NOT DISTINCT FROM i.service_name AND c.sku_name IS NOT DISTINCT FROM i.item
+  WHERE i.level = 'sku' AND (i.is_surge OR i.is_new OR i.is_rising)),
+v AS (
+  SELECT x.*, IF(can_split, prev * SAFE_DIVIDE(cur_usage - prev_usage, prev_usage), NULL) AS usage_change_cost FROM x)
+SELECT service_name, sku_name, CASE WHEN is_surge THEN '급증' WHEN is_new THEN '신규' ELSE '연속 증가' END AS flag,
+       prev, cur, diff, usage_unit, prev_usage, cur_usage, usage_change_cost, diff - usage_change_cost AS price_change_cost,
+       CASE WHEN is_commit THEN IF(prev <= 0, '약정 신규 구매', '약정 증액·갱신 (사용량 증가 아님)')
+            WHEN can_split THEN IF(ABS(usage_change_cost) >= ABS(diff - usage_change_cost), '사용량 증가', '단가 상승')
+            WHEN prev <= 0 THEN '신규 사용' ELSE '판단 불가' END AS cause
+FROM v;
+
+-- p11: 서비스별 추정 약정 비중. Compute Engine = 약정 ÷ (약정 + 온디맨드 vCPU·메모리), 그 외 = 약정 ÷ 서비스 총비용. SKU 정의는 signal 표(commitments·gce_ondemand).
+CREATE OR REPLACE TABLE FUNCTION cost_ontology.commit_ratio(p_customer STRING, p_month STRING)
+OPTIONS (description = '기준월 서비스별 약정 비용(전월 포함)과 추정 약정 비중(commit_pct, %). 청구 SKU 기반 추정치로, 실제 약정 사용률·커버리지가 아니다. Compute Engine과 약정 비용이 있는 서비스만.')
+AS
+WITH c AS (
+  SELECT service_name, sku_name,
+         SUM(IF(invoice_month = PARSE_DATE('%Y-%m', p_month), cost, 0)) AS cur,
+         SUM(IF(invoice_month < PARSE_DATE('%Y-%m', p_month), cost, 0)) AS prev,
+         COUNTIF(invoice_month = PARSE_DATE('%Y-%m', p_month)) AS n
+  FROM cost_ontology.customer_cost(p_customer)
+  WHERE invoice_month BETWEEN DATE_SUB(PARSE_DATE('%Y-%m', p_month), INTERVAL 1 MONTH) AND PARSE_DATE('%Y-%m', p_month)
+  GROUP BY service_name, sku_name),
+g AS (
+  SELECT c.service_name, SUM(c.cur) AS service_cost,
+         SUM(IF(m.is_commit, c.cur, 0)) AS commit_cost, SUM(IF(m.is_commit, c.prev, 0)) AS prev_commit_cost,
+         IF(c.service_name = 'Compute Engine', SUM(IF(m.is_ondemand, c.cur, 0)), NULL) AS ondemand_cost
+  FROM c LEFT JOIN (
+    SELECT service_name, sku_name, LOGICAL_OR(signal_id = 'commitments') AS is_commit, LOGICAL_OR(signal_id = 'gce_ondemand') AS is_ondemand
+    FROM cost_ontology.signal_match(p_customer, p_month) WHERE signal_id IN ('commitments', 'gce_ondemand') GROUP BY service_name, sku_name) AS m
+    ON m.service_name IS NOT DISTINCT FROM c.service_name AND m.sku_name IS NOT DISTINCT FROM c.sku_name
+  GROUP BY c.service_name HAVING SUM(c.n) > 0)   -- 기준월 데이터가 없으면 0원이 아니라 0건
+SELECT service_name, commit_cost, prev_commit_cost, ondemand_cost, service_cost,
+       SAFE_DIVIDE(commit_cost, IF(service_name = 'Compute Engine', commit_cost + ondemand_cost, service_cost)) * 100 AS commit_pct
+FROM g WHERE service_name = 'Compute Engine' OR commit_cost != 0;
+
+-- p11: 제안 ↔ 관련 서비스. 제안에 연결된 신호(optimize = 활성 신호, expand = 선행 신호)의 기준월 비용을 서비스별로 나눈다. 같은 (서비스, SKU)는 제안당 한 번만.
+CREATE OR REPLACE TABLE FUNCTION cost_ontology.offer_service(p_customer STRING, p_month STRING)
+OPTIONS (description = '기준월 지원 제안별 관련 서비스와 비용, 제안 신호 비용 안의 비중(share_pct, %). 내부 전용 열 없음.')
+AS
+WITH up AS (
+  SELECT DISTINCT os.offer_id, m.service_name, m.sku_name
+  FROM cost_ontology.offer_signal AS os
+  JOIN cost_ontology.signal_hit(p_customer, p_month) AS sh ON sh.signal_id = os.signal_id
+  JOIN cost_ontology.signal_match(p_customer, p_month) AS m ON m.signal_id = os.signal_id
+  WHERE (os.role = 'signal' AND sh.active) OR os.role = 'requires'),
+s AS (
+  SELECT up.offer_id, c.service_name, SUM(c.cost) AS cost
+  FROM up JOIN cost_ontology.customer_cost(p_customer) AS c
+    ON c.service_name IS NOT DISTINCT FROM up.service_name AND c.sku_name IS NOT DISTINCT FROM up.sku_name
+  WHERE c.invoice_month = PARSE_DATE('%Y-%m', p_month)
+  GROUP BY up.offer_id, c.service_name)
+SELECT o.kind, o.rec_rank, o.offer_id, o.title, s.service_name, s.cost,
+       SAFE_DIVIDE(s.cost, SUM(s.cost) OVER (PARTITION BY o.offer_id)) * 100 AS share_pct
+FROM cost_ontology.offer_hit(p_customer, p_month) AS o JOIN s ON s.offer_id = o.offer_id;
