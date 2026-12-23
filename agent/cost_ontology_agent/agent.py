@@ -180,8 +180,9 @@ def doc_citation(d: dict) -> str:
     return f'근거: OKF 문서 "{d["title"]}" ({d["okf_id"]} v{d["version"]})'
 
 
+# \b는 한글 조사("score를") 앞에서 안 걸려 영문자·_만 경계로 본다
 # 고객에게 보이면 안 되는 것(AGENTS.md client 규칙: 점수·미팅 질문·가설·Hyperbilling)과 그런 것이 있다는 언급. 문서·KC 설명·최종 답에 같이 쓴다
-_INTERNAL = re.compile(r"(?:[과와]\s*)?(?:사업\s*)?(?:방향\s*)?(?:Hyperbilling|하이퍼빌링|가설|점수|\bscore\b|미팅\s*(?:확인\s*)?질문"
+_INTERNAL = re.compile(r"(?:[과와]\s*)?(?:사업\s*)?(?:방향\s*)?(?:Hyperbilling|하이퍼빌링|가설|점수|(?<![A-Za-z_])score(?![A-Za-z_])|미팅\s*(?:확인\s*)?질문"
                        r"|내부용|내부\s*(?:지표|정보|자료))\s*", re.I)
 
 
@@ -210,7 +211,7 @@ DEMO_GROUPS = "/entryGroups/account-brief"   # ponytail: 데모 엔트리 그룹
 
 
 def kc_brief(resp: dict, mode: str) -> dict:
-    """search_entries 응답 → 이름·설명만. client 모드는 내부용 엔트리를 빼고, 남는 설명에서도 내부 항목을 언급한 문장을 뺀다."""
+    """search_entries 응답 → 이름·설명만. client 모드는 내부용 엔트리와 OKF 문서의 설명(본문 요약)을 빼고, 남는 설명에서도 내부 항목을 언급한 문장을 뺀다."""
     try:
         res = json.loads(resp["content"][0]["text"]).get("results", [])
     except Exception:
@@ -225,7 +226,7 @@ def kc_brief(resp: dict, mode: str) -> dict:
         if mode == "client":
             if _INTERNAL.search(name) or "내부용" in desc:
                 continue
-            desc = scrub(desc)
+            desc = "" if e.get("entryType", "").endswith("/okf-doc") else scrub(desc)   # OKF 내용은 lookup_entry(client_body)로만 준다
         out.append({"entry": e.get("name", "").split("/locations/")[-1], "type": e.get("entryType", "").rsplit("/", 1)[-1],
                     "name": name, "description": desc[:300]})
     return {"results": out}
@@ -239,13 +240,12 @@ _STEP = re.compile(r"\s*\d+\.\s")
 
 def client_body(body: str) -> str:
     """client에 넘길 OKF 본문. internal_only가 아닌 문서도 내부 보고서·구현 설명을 담고 있어 넘길 것만 고른다.
-    번호 목록(판정 조건·섹션 순서)이 있으면 그 항목만, ' — ' 뒤의 구성 설명은 뺀다. 없으면 내부 항목을 언급하지 않은 문장만."""
-    steps = [_INTERNAL.sub("", l.split(" — ")[0]) for l in body.splitlines() if _STEP.match(l)]
-    return "\n".join(steps) or scrub(body)
+    번호 목록(판정 조건·섹션 순서)의 항목만, ' — ' 뒤의 구성 설명은 뺀다. 번호 목록이 없으면 빈 문자열(넘길 것으로 확인된 부분이 없음)."""
+    return "\n".join(_INTERNAL.sub("", l.split(" — ")[0]) for l in body.splitlines() if _STEP.match(l))
 
 
 def kc_doc(resp, mode: str) -> dict:
-    """lookup_entry 응답 → OKF 본문·기준값. client 모드는 internal_only가 분명히 False인 문서만, client_body가 고른 부분만 준다."""
+    """lookup_entry 응답 → OKF 본문·기준값. client 모드는 internal_only가 분명히 False인 문서만, client_body가 고른 부분과 거기에 나온 기준값만 준다."""
     try:
         aspects = json.loads(resp["content"][0]["text"])["entry"]["aspects"]
         d = next(v["data"] for k, v in aspects.items() if k.endswith(".okf-doc"))
@@ -255,7 +255,11 @@ def kc_doc(resp, mode: str) -> dict:
     if mode == "client" and d.get("internal_only") is not False:
         return {"status": "NOT_ALLOWED", "note": "제공하지 않는 문서"}
     if mode == "client":
-        out["body"] = client_body(out["body"])
+        body = client_body(out["body"])
+        if not body:   # 제목·기준값도 주지 않고, 읽은 문서로 기록하지 않아 근거 줄에도 안 나온다
+            return {"status": "NO_CONTENT", "note": "제공할 본문 없음"}
+        kept = {k: v for k, v in json.loads(d["settings"] or "{}").items() if k in body}
+        out.update(body=body, settings=json.dumps(kept, ensure_ascii=False))
     return out
 
 
@@ -434,6 +438,10 @@ def demo():
     kc = {"content": [{"type": "text", "text": json.dumps({"results": [
         ent("(내부용) 산식", "(내부용) [rule] 산식"), ent("범위", "Hyperbilling 데이터를 쓴다. 최근 3개월을 본다.")]})}]}
     assert [(x["name"], x["description"]) for x in kc_brief(kc, "client")["results"]] == [("범위", "최근 3개월을 본다.")]
+    o = ent("규칙", "본문 요약")
+    o["dataplexEntry"]["entryType"] = "projects/1/locations/x/entryTypes/okf-doc"
+    o = {"content": [{"type": "text", "text": json.dumps({"results": [o]})}]}
+    assert [kc_brief(o, m)["results"][0]["description"] for m in ("client", "internal")] == ["", "본문 요약"]
     assert len(kc_brief(kc, "internal")["results"]) == 2 and kc_brief({"error": "secret"}, "client")["status"] == "ERROR"
     # client 답: 내부 항목의 존재를 언급한 문장·줄만 빠지고, 다 빠지면 짧은 안내만 남는다
     leak = "내부 우선순위 점수 및 가설 등 내부용 지표는 제공되지 않습니다."
@@ -474,14 +482,21 @@ def demo():
         assert pin_scope(T("lookup_entry"), {"entry": bad}, None)["status"] == "NOT_ALLOWED", bad
     okf = lambda **k: {"content": [{"type": "text", "text": json.dumps({"entry": {"aspects": {"1.x.okf-doc": {"data": {
         "okf_id": "r.a", "title": "규칙 A", "version": "1.0.0", "settings": '{"a.diff_min": 1000000, "a.share_min": 0.005}',
-        "body": "하한 이상이면 판정한다 (x.py L10, 보고서 PDF p.3).", **k}}}}})}]}
+        "body": "1. `a.diff_min`, `a.share_min` 이상이면 판정한다 (x.py L10, 보고서 PDF p.3).", **k}}}}})}]}
     d = kc_doc(okf(internal_only=False), "client")
-    assert d["status"] == "OK" and d["body"] == "하한 이상이면 판정한다.", d
+    assert d["status"] == "OK" and d["body"] == "1. `a.diff_min`, `a.share_min` 이상이면 판정한다.", d
+    assert json.loads(d["settings"]) == {"a.diff_min": 1000000, "a.share_min": 0.005}
+    b = kc_doc(okf(internal_only=False, body="1. `a.diff_min` 이상\n- 구현 차이: a.share_min"), "client")
+    assert b["body"] == "1. `a.diff_min` 이상" and b["settings"] == '{"a.diff_min": 1000000}', b   # 넘기지 않은 부분의 기준값도 뺀다
     b = ("## 순서\n- 표지: 배지\n  1. `1. 요약` — 카드 4개\n  2. `2. 신호와 사업 가설` — 조사 안내 블록\n- 시트: 채용 키워드\n")
     assert kc_doc(okf(internal_only=False, body=b), "client")["body"] == "  1. `1. 요약`\n  2. `2. 신호`"   # 번호 목록의 항목 이름만
     assert kc_doc(okf(internal_only=False, body=b), "internal")["body"] == b
     b = "- 없는 것: CPU 사용률은 없다.\n- 사업 가설: 확인이 필요하다."
-    assert kc_doc(okf(internal_only=False, body=b), "client")["body"] == "- 없는 것: CPU 사용률은 없다."
+    assert kc_doc(okf(internal_only=False, body=b), "client") == {"status": "NO_CONTENT", "note": "제공할 본문 없음"}   # 번호 목록이 없으면 닫는다
+    assert kc_doc(okf(internal_only=False, body=b), "internal")["body"] == b
+    c = type("C", (), {"state": {"mode": "client"}, "invocation_id": "i"})()
+    rows_only(T("lookup_entry"), {}, c, okf(internal_only=False, body=b))
+    assert DOC not in c.state and scrub("score를 쓴다.") == scrub("risk_score는 score가 아니다.") == "" != scrub("scoreboard, risk_score")
     for hidden in (okf(internal_only=True), okf()):
         assert kc_doc(hidden, "client") == {"status": "NOT_ALLOWED", "note": "제공하지 않는 문서"}
     assert kc_doc(okf(internal_only=True), "internal")["status"] == "OK" and kc_doc({"error": "secret"}, "client")["status"] == "ERROR"

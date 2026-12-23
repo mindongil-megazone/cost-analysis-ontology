@@ -69,7 +69,7 @@ ADK + gemini-3.8-flash(global). 오케스트레이터가 질문 유형에 맞는
 
 사설 코드는 콜백 3개와 청구월 조회 1개다.
 - `pin_scope`(도구 호출 전): KC 검색 범위를 이 프로젝트로, 데이터 에이전트를 `DATA_AGENT_ID`(기본 `cost-ontology`)로 고정한다. 본문 읽기(`lookup_entry`)는 엔트리 그룹 `cost-ontology-okf`만 허용한다.
-- `rows_only`(도구 호출 후): KC 결과는 이름·설명만 남기고 데모 엔트리 그룹(`account-brief-*`)은 뺀다. 데이터 에이전트 결과는 `{status, verified_query, params, headers, rows}`만 남긴다. 검증된 쿼리가 매칭되지 않으면 `NO_VERIFIED_QUERY`이고, client 모드에서 "(내부용)" 쿼리면 `NOT_ALLOWED`. OK 결과는 이번 질문의 근거로 모아 둔다. OKF 본문 조회는 본문·기준값만 남기고, client 모드에서는 `internal_only`가 False인 문서만, 그중 번호 목록(판정 조건·섹션 순서)의 항목만 준다(번호 목록이 없으면 내부 항목을 언급하지 않은 문장만). client의 KC 검색 결과에서는 "(내부용)" 엔트리를 뺀다.
+- `rows_only`(도구 호출 후): KC 결과는 이름·설명만 남기고 데모 엔트리 그룹(`account-brief-*`)은 뺀다. 데이터 에이전트 결과는 `{status, verified_query, params, headers, rows}`만 남긴다. 검증된 쿼리가 매칭되지 않으면 `NO_VERIFIED_QUERY`이고, client 모드에서 "(내부용)" 쿼리면 `NOT_ALLOWED`. OK 결과는 이번 질문의 근거로 모아 둔다. OKF 본문 조회는 본문·기준값만 남기고, client 모드에서는 `internal_only`가 False인 문서만, 그중 번호 목록(판정 조건·섹션 순서)의 항목과 거기에 나온 기준값만 준다(번호 목록이 없으면 `NO_CONTENT`). client의 KC 검색 결과에서는 "(내부용)" 엔트리와 OKF 문서의 설명을 뺀다.
 - `cite`(모델 응답 후): 최종 답에 근거 줄(검증된 쿼리·파라미터)을 코드가 붙인다. 답의 숫자(1000 이상·소수·만/억 단위)가 결과 행·검증 쿼리 문장·읽은 OKF 문서(같은 값과 ×100 %만)에 없으면 답 전체를 결과 표로 바꾼다. 근거가 없으면 "검증된 계산 없음". client 모드에서는 내부 항목(점수·가설·미팅 질문 등)을 언급한 문장을 답에서 뺀다.
 - `months`: 적재된 청구월 목록(고객 이름 없음)을 BQ에서 10분 캐시로 읽어 프롬프트에 넣는다("지난달"·"최신" 해석용).
 
