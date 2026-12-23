@@ -19,7 +19,7 @@
 | `load_billing.ps1` | PowerShell (bq CLI 3줄) | CSV 1개 적재 → `billing_cost` 교체 → `graph.sql` 재실행 |
 | `kc/glossary.json` | JSON | **용어집 SSOT**: KC 용어집 `cost-ontology`(분류 4·용어 16·동의어·열 연결). 데이터 에이전트 용어도 여기서 읽음 |
 | `kc/sync_glossary.py` | Python (gcloud + REST) | `glossary.json` → KC 용어집·분류·용어 upsert + 용어↔BQ 열 `definition` 링크(gcloud에 링크 명령이 없어 REST). JSON에서 지운 항목은 KC에서 자동 삭제 안 함 |
-| `data_agent/cost_agent.json` | JSON | 데이터 에이전트 정의: 지시문, **검증된 쿼리 20개**(파라미터 SQL 17 + 그래프 GQL 3) |
+| `data_agent/cost_agent.json` | JSON | 데이터 에이전트 정의: 지시문, **검증된 쿼리 29개**(파라미터 SQL 26 + 그래프 GQL 3) |
 | `data_agent/apply.py` | Python (REST 1회) | `cost_agent.json` + `kc/glossary.json`(용어)을 GCP에 생성/갱신. gcloud·Terraform에 데이터 에이전트 명령이 없어서 남긴 사설 코드 |
 | `data_agent/sync_kc.py` | Python (REST) | 검증된 쿼리 → KC 엔트리 그룹 `cost-ontology-queries`(엔트리 타입·aspect `verified-query`: 질문·언어·쿼리·파라미터·출처). 에이전트가 KC 자연어 검색으로 승인된 계산을 찾게 함 |
 | `data_agent/ask.py` | Python | 자연어 질문 → 근거 종류(matched/generated/none)·파라미터·응답 시간 확인 |
@@ -27,6 +27,7 @@
 ## 1. 처음 만들 때 / 구조를 바꿀 때
 
 ```powershell
+$env:PYTHONUTF8='1'   # 없으면 bq가 표준 입력을 cp949로 읽어 SQL의 한글이 깨진다
 cmd /c "bq --project_id=<PROJECT_ID> --location=asia-northeast3 query --use_legacy_sql=false < ontology\bq\tables.sql"
 cmd /c "bq --project_id=<PROJECT_ID> --location=asia-northeast3 query --use_legacy_sql=false < ontology\bq\graph.sql"
 ```
@@ -63,13 +64,13 @@ ADK + gemini-3.8-flash(global). 오케스트레이터가 질문 유형에 맞는
 
 | 도구 | 출처 | 용도 |
 |---|---|---|
-| `search_entries`·`lookup_context` | 관리형 Dataplex MCP(`https://dataplex.googleapis.com/mcp`, 읽기 전용만) | 검증된 쿼리 엔트리·용어 찾기 |
+| `search_entries`·`lookup_entry` | 관리형 Dataplex MCP(`https://dataplex.googleapis.com/mcp`, 읽기 전용만) | 검증된 쿼리 엔트리·용어·OKF 업무 규칙 찾기, OKF 본문·기준값 읽기 |
 | `ask_data_agent` | ADK `DataAgentToolset`(Conversational Analytics) | 검증된 쿼리 실행 → 결과 행 |
 
 사설 코드는 콜백 3개와 청구월 조회 1개다.
-- `pin_scope`(도구 호출 전): KC 검색 범위를 이 프로젝트로, 데이터 에이전트를 `cost-ontology`로 고정한다.
-- `rows_only`(도구 호출 후): KC 결과는 이름·설명만 남기고 데모 엔트리 그룹(`account-brief-*`)은 뺀다. 데이터 에이전트 결과는 `{status, verified_query, params, headers, rows}`만 남긴다. 검증된 쿼리가 매칭되지 않으면 `NO_VERIFIED_QUERY`이고, client 모드에서 "(내부용)" 쿼리면 `NOT_ALLOWED`. OK 결과는 이번 질문의 근거로 모아 둔다.
-- `cite`(모델 응답 후): 최종 답에 근거 줄(검증된 쿼리·파라미터)을 코드가 붙인다. 답의 숫자(1000 이상·소수·만/억 단위)가 결과 행·검증 쿼리 문장에 없으면 답 전체를 결과 표로 바꾼다. 근거가 없으면 "검증된 계산 없음".
+- `pin_scope`(도구 호출 전): KC 검색 범위를 이 프로젝트로, 데이터 에이전트를 `DATA_AGENT_ID`(기본 `cost-ontology`)로 고정한다. 본문 읽기(`lookup_entry`)는 엔트리 그룹 `cost-ontology-okf`만 허용한다.
+- `rows_only`(도구 호출 후): KC 결과는 이름·설명만 남기고 데모 엔트리 그룹(`account-brief-*`)은 뺀다. 데이터 에이전트 결과는 `{status, verified_query, params, headers, rows}`만 남긴다. 검증된 쿼리가 매칭되지 않으면 `NO_VERIFIED_QUERY`이고, client 모드에서 "(내부용)" 쿼리면 `NOT_ALLOWED`. OK 결과는 이번 질문의 근거로 모아 둔다. OKF 본문 조회는 본문·기준값만 남기고, client 모드에서는 `internal_only`가 False인 문서만, 그중 번호 목록(판정 조건·섹션 순서)의 항목과 거기에 나온 기준값만 준다(번호 목록이 없으면 `NO_CONTENT`). client의 KC 검색 결과에서는 "(내부용)" 엔트리와 OKF 문서의 설명을 뺀다.
+- `cite`(모델 응답 후): 최종 답에 근거 줄(검증된 쿼리·파라미터)을 코드가 붙인다. 답의 숫자(1000 이상·소수·만/억 단위)가 결과 행·검증 쿼리 문장·읽은 OKF 문서(같은 값과 ×100 %만)에 없으면 답 전체를 결과 표로 바꾼다. 근거가 없으면 "검증된 계산 없음". client 모드에서는 내부 항목(점수·가설·미팅 질문 등)을 언급한 문장을 답에서 뺀다.
 - `months`: 적재된 청구월 목록(고객 이름 없음)을 BQ에서 10분 캐시로 읽어 프롬프트에 넣는다("지난달"·"최신" 해석용).
 
 ```powershell
